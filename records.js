@@ -11,6 +11,11 @@ window.onload = async () => {
         updateMonthDropdowns();
         updateFilterCategoryDropdown();
         updateAutocompleteDatalist();
+        updateRecurringCategoryDropdown();
+        renderQuickTemplates();
+        renderRecurringDueBanner();
+        renderBackupReminder();
+        updateLastBackupInfoUI();
         updateUI();
         await updateStorageMeter();
     } catch (err) {
@@ -18,27 +23,74 @@ window.onload = async () => {
     }
 };
 
+async function getSavedGeminiKey() {
+    let apiKey = await dbGetSetting('geminiApiKey');
+    if (!apiKey) apiKey = localStorage.getItem('geminiApiKey');
+    return (apiKey || '').trim();
+}
+
 async function saveGeminiKey() {
     try {
         const key = document.getElementById('geminiApiKey').value.trim();
         await dbSetSetting('geminiApiKey', key);
         localStorage.setItem('geminiApiKey', key);
         await updateStorageMeter();
-        alert('บันทึก API Key เรียบร้อยแล้ว!');
-    } catch(e) { alert('ไม่สามารถบันทึกได้: ' + e.message); }
+        showToast('บันทึก Gemini API Key เรียบร้อยแล้ว!');
+    } catch(e) { showToast('ไม่สามารถบันทึกได้: ' + e.message, 'error'); }
+}
+
+async function saveGeminiModel() {
+    try {
+        const sel = document.getElementById('geminiModelSelect');
+        if (!sel) return;
+        geminiModel = sel.value;
+        await dbSetSetting('geminiModel', geminiModel);
+        localStorage.setItem('geminiModel', geminiModel);
+        showToast(`เปลี่ยนโมเดล AI เป็น ${geminiModel} แล้ว`, 'info');
+    } catch(e) { showToast('ไม่สามารถบันทึกโมเดลได้: ' + e.message, 'error'); }
+}
+
+async function callGeminiAPI(parts, generationConfig = { temperature: 0.2 }) {
+    const apiKey = await getSavedGeminiKey();
+    if (!apiKey) {
+        throw new Error('NO_API_KEY');
+    }
+
+    const modelsToTry = [geminiModel || 'gemini-2.5-flash'];
+    if (!modelsToTry.includes('gemini-2.5-flash')) {
+        modelsToTry.push('gemini-2.5-flash');
+    }
+
+    let lastError = null;
+    for (const model of modelsToTry) {
+        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                contents: [{ parts }],
+                generationConfig
+            })
+        });
+
+        const data = await response.json();
+        if (response.ok && data.candidates && data.candidates[0]?.content?.parts?.[0]?.text) {
+            return data.candidates[0].content.parts[0].text.trim();
+        }
+        lastError = new Error(data.error?.message || `HTTP ${response.status}`);
+        if (response.status !== 404) break;
+    }
+    throw lastError || new Error('ไม่ได้รับคำตอบจาก Gemini API');
 }
 
 async function autoClassifyWithAI(isManual = false) {
     try {
-        let apiKey = await dbGetSetting('geminiApiKey');
-        if (!apiKey) apiKey = localStorage.getItem('geminiApiKey');
-
+        const apiKey = await getSavedGeminiKey();
         const nameInput = document.getElementById('expenseName').value.trim();
         const catSelect = document.getElementById('expenseCategory');
 
         if (!nameInput) return;
         if (!apiKey) {
-            if (isManual) alert('กรุณาระบุ Gemini API Key ในหน้าตั้งค่าก่อนใช้งานครับ');
+            if (isManual) showToast('กรุณาระบุ Gemini API Key ในหน้าตั้งค่าก่อนใช้งานครับ', 'warning');
             return;
         }
 
@@ -56,37 +108,144 @@ async function autoClassifyWithAI(isManual = false) {
 
         const historyExamples = Array.from(historyMap.values()).slice(0, 30).join("\n");
 
-        const promptText = `คุณคือระบบจัดหมวดหมู่รายการเงินรายรับ-รายจ่ายอัจฉริยะ\n\nหมวดหมู่ที่อนุญาตให้เลือกใช้ (` + currentRecordType + `):\n[` + allowedCategories.join(', ') + `]\n\nตัวอย่างการจัดหมวดหมู่จากประวัติเก่าของผู้ใช้:\n` + historyExamples + `\n\nโจทย์: จงระบุหมวดหมู่ที่เหมาะสมที่สุดสำหรับรายการชื่อ: "` + nameInput + `"\nเงื่อนไข:\n- ต้องเลือกคำตอบที่ตรงกับชื่อหมวดหมู่ที่อยู่ในลิสต์หมวดหมู่ที่อนุญาตเท่านั้น\n- ตอบเฉพาะชื่อหมวดหมู่ตรงๆ ห้ามมีเครื่องหมายอัญประกาศ คำอธิบาย หรือข้อความอื่นเสริมเด็ดขาด`;
+        const promptText = `คุณคือระบบจัดหมวดหมู่รายการเงินรายรับ-รายจ่ายอัจฉริยะ\n\nหมวดหมู่ที่อนุญาตให้เลือกใช้ (${currentRecordType}):\n[${allowedCategories.join(', ')}]\n\nตัวอย่างการจัดหมวดหมู่จากประวัติเก่าของผู้ใช้:\n${historyExamples}\n\nโจทย์: จงระบุหมวดหมู่ที่เหมาะสมที่สุดสำหรับรายการชื่อ: "${nameInput}"\nเงื่อนไข:\n- ต้องเลือกคำตอบที่ตรงกับชื่อหมวดหมู่ที่อยู่ในลิสต์หมวดหมู่ที่อนุญาตเท่านั้น\n- ตอบเฉพาะชื่อหมวดหมู่ตรงๆ ห้ามมีเครื่องหมายอัญประกาศ คำอธิบาย หรือข้อความอื่นเสริมเด็ดขาด`;
 
         catSelect.style.opacity = "0.5";
 
-        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                contents: [{
-                    parts: [{ text: promptText }]
-                }],
-                generationConfig: {
-                    temperature: 0.1
-                }
-            })
-        });
-
-        const data = await response.json();
-        
-        if (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts[0].text) {
-            const predictedCategory = data.candidates[0].content.parts[0].text.trim();
-            const matchedCategory = allowedCategories.find(cat => cat.trim() === predictedCategory);
-            if (matchedCategory) {
-                catSelect.value = matchedCategory;
-            }
+        const predictedCategory = await callGeminiAPI([{ text: promptText }], { temperature: 0.1 });
+        const matchedCategory = allowedCategories.find(cat => cat.trim() === predictedCategory);
+        if (matchedCategory) {
+            catSelect.value = matchedCategory;
+            if (isManual) showToast(`AI จัดหมวดหมู่เป็น "${matchedCategory}"`, 'info');
+        } else if (isManual) {
+            showToast('AI ไม่สามารถจับคู่หมวดหมู่ได้ชัดเจน', 'warning');
         }
     } catch (error) {
         console.error('Gemini Classification Error:', error);
+        if (isManual) showToast('จัดหมวดหมู่ด้วย AI ไม่สำเร็จ: ' + error.message, 'error');
     } finally {
         const catSelect = document.getElementById('expenseCategory');
         if (catSelect) catSelect.style.opacity = "1";
+    }
+}
+
+/* =========================================================
+   Gemini Vision: Slip / Receipt Scanner
+   ========================================================= */
+function compressImageToBase64(file, maxDim = 1024, quality = 0.82) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('อ่านไฟล์รูปภาพไม่สำเร็จ'));
+        reader.onload = (e) => {
+            const img = new Image();
+            img.onerror = () => reject(new Error('ไฟล์รูปภาพไม่ถูกต้อง'));
+            img.onload = () => {
+                let w = img.width;
+                let h = img.height;
+                if (w > maxDim || h > maxDim) {
+                    if (w > h) { h = Math.round((h * maxDim) / w); w = maxDim; }
+                    else { w = Math.round((w * maxDim) / h); h = maxDim; }
+                }
+                const canvas = document.createElement('canvas');
+                canvas.width = w;
+                canvas.height = h;
+                const ctx = canvas.getContext('2d');
+                ctx.drawImage(img, 0, 0, w, h);
+                const dataUrl = canvas.toDataURL('image/jpeg', quality);
+                resolve({
+                    dataUrl,
+                    base64: dataUrl.split(',')[1],
+                    mimeType: 'image/jpeg'
+                });
+            };
+            img.src = e.target.result;
+        };
+        reader.readAsDataURL(file);
+    });
+}
+
+async function handleSlipScan(event) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    const statusEl = document.getElementById('slipScanStatus');
+    const btnEl = document.getElementById('btnSlipScan');
+
+    try {
+        const apiKey = await getSavedGeminiKey();
+        if (!apiKey) {
+            showToast('กรุณาระบุ Gemini API Key ในหน้าตั้งค่าก่อนสแกนสลิปครับ', 'warning');
+            return;
+        }
+
+        if (btnEl) btnEl.textContent = '⏳ กำลังอ่าน...';
+        const { dataUrl, base64, mimeType } = await compressImageToBase64(file);
+
+        if (statusEl) {
+            statusEl.classList.add('show');
+            statusEl.innerHTML = `<img src="${dataUrl}" class="slip-preview-thumb" alt="slip"><span>🤖 Gemini กำลังอ่านข้อมูลจากสลิป...</span>`;
+        }
+
+        const todayLocal = new Date();
+        const pad = n => String(n).padStart(2, '0');
+        const currentYear = todayLocal.getFullYear();
+
+        const promptText = `คุณคือระบบอ่านสลิปโอนเงินและใบเสร็จของไทย
+จงดึงข้อมูลจากรูปภาพนี้แล้วตอบกลับเป็น JSON ล้วนเท่านั้น (ห้ามใส่ markdown หรือข้อความอื่น) ตามโครงสร้างนี้:
+{
+  "type": "expense" หรือ "income",
+  "name": "ชื่อร้านค้า/ผู้รับโอน หรือสรุปรายการสั้นๆ ไม่เกิน 40 ตัวอักษร",
+  "amount": ตัวเลขจำนวนเงิน (เช่น 150.50),
+  "date": "YYYY-MM-DDTHH:mm" (ปี ค.ศ. เท่านั้น หากในสลิปเป็น พ.ศ. ให้ลบ 543 เช่น 2569 -> 2026; หากไม่พบวันที่ให้ใช้ปี ${currentYear} หรือเว้นว่าง ""),
+  "category": "เลือก 1 ชื่อที่ตรงที่สุดจากลิสต์หมวดหมู่ด้านล่าง"
+}
+
+หมวดหมู่รายจ่ายที่อนุญาต: [${(categories.expense || []).join(', ')}]
+หมวดหมู่รายรับที่อนุญาต: [${(categories.income || []).join(', ')}]`;
+
+        const rawText = await callGeminiAPI([
+            { text: promptText },
+            { inline_data: { mime_type: mimeType, data: base64 } }
+        ], { temperature: 0.1 });
+
+        const cleaned = rawText.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```$/i, '').trim();
+        const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+        if (!jsonMatch) throw new Error('ไม่สามารถแปลงผลลัพธ์จาก AI เป็นข้อมูลรายการได้');
+
+        const parsed = JSON.parse(jsonMatch[0]);
+        const detectedType = parsed.type === 'income' ? 'income' : 'expense';
+        setRecordType(detectedType);
+
+        if (parsed.name) {
+            document.getElementById('expenseName').value = String(parsed.name).trim();
+        }
+        if (parsed.amount !== undefined && !isNaN(parseFloat(parsed.amount))) {
+            document.getElementById('expenseAmount').value = parseFloat(parsed.amount);
+        }
+        if (parsed.date && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(parsed.date)) {
+            document.getElementById('expenseDate').value = parsed.date.slice(0, 16);
+        }
+        if (parsed.category) {
+            const allowed = categories[detectedType] || [];
+            const matched = allowed.find(c => c.trim() === String(parsed.category).trim())
+                || allowed.find(c => c.includes(String(parsed.category).trim()));
+            if (matched) document.getElementById('expenseCategory').value = matched;
+        }
+
+        if (statusEl) {
+            statusEl.innerHTML = `<img src="${dataUrl}" class="slip-preview-thumb" alt="slip"><span>✅ อ่านสลิปสำเร็จ! ตรวจสอบข้อมูลด้านล่างแล้วกดบันทึกได้เลย</span>`;
+        }
+        showToast('สแกนสลิปสำเร็จ! ตรวจสอบข้อมูลแล้วกดบันทึกได้เลย');
+    } catch (error) {
+        console.error('Slip Scan Error:', error);
+        if (statusEl) {
+            statusEl.classList.add('show');
+            statusEl.innerHTML = `<span style="color:#b91c1c;">❌ สแกนสลิปไม่สำเร็จ: ${escapeHTML(error.message)}</span>`;
+        }
+        showToast('สแกนสลิปไม่สำเร็จ: ' + error.message, 'error');
+    } finally {
+        if (btnEl) btnEl.textContent = '✨ เลือกรูป';
+        event.target.value = '';
     }
 }
 
@@ -101,6 +260,13 @@ function resetForm() {
     document.getElementById('editItemId').value = '';
     document.getElementById('expenseName').value = '';
     document.getElementById('expenseAmount').value = '';
+    const tplCheck = document.getElementById('saveAsTemplateCheck');
+    if (tplCheck) tplCheck.checked = false;
+    const statusEl = document.getElementById('slipScanStatus');
+    if (statusEl) {
+        statusEl.classList.remove('show');
+        statusEl.innerHTML = '';
+    }
     setInitialDateTime();
     setRecordType('expense');
     
@@ -171,10 +337,18 @@ async function switchTab(tabId, el) {
     if (el) el.classList.add('active');
     
     updateMonthDropdowns();
+    if (tabId === 'record') {
+        renderQuickTemplates();
+        renderRecurringDueBanner();
+        renderBackupReminder();
+    }
     if (tabId === 'dashboard') renderDashboard();
     if (tabId === 'calendar') renderCalendar();
     if (tabId === 'settings') {
         renderCategoryManager();
+        updateRecurringCategoryDropdown();
+        renderRecurringManager();
+        updateLastBackupInfoUI();
         await updateStorageMeter();
     }
 }
@@ -201,8 +375,8 @@ async function addNewCategory() {
     const type = document.getElementById('newCatType').value;
     const name = document.getElementById('newCatName').value.trim();
     
-    if (!name) return alert('กรุณาระบุชื่อหมวดหมู่ด้วยครับ');
-    if (categories[type].includes(name)) return alert('มีหมวดหมู่นี้อยู่แล้ว');
+    if (!name) return showToast('กรุณาระบุชื่อหมวดหมู่ด้วยครับ', 'warning');
+    if (categories[type].includes(name)) return showToast('มีหมวดหมู่นี้อยู่แล้ว', 'warning');
 
     categories[type].push(name);
     try {
@@ -213,13 +387,19 @@ async function addNewCategory() {
     
     setRecordType(currentRecordType);
     updateFilterCategoryDropdown();
+    updateRecurringCategoryDropdown();
     renderCategoryManager();
     await updateStorageMeter();
-    alert('เพิ่มหมวดหมู่สำเร็จ!');
+    showToast(`เพิ่มหมวดหมู่ "${name}" สำเร็จ!`);
 }
 
 async function removeCategory(type, catName) {
-    if (confirm(`คุณต้องการลบหมวดหมู่ "${catName}" ใช่หรือไม่?`)) {
+    const ok = await showConfirm(`คุณต้องการลบหมวดหมู่ "${catName}" ใช่หรือไม่?`, {
+        title: 'ลบหมวดหมู่',
+        confirmText: 'ลบหมวดหมู่',
+        danger: true
+    });
+    if (ok) {
         categories[type] = categories[type].filter(c => c !== catName);
         try {
             await dbSetSetting('categories', categories);
@@ -227,8 +407,10 @@ async function removeCategory(type, catName) {
         } catch(e) {}
         setRecordType(currentRecordType);
         updateFilterCategoryDropdown();
+        updateRecurringCategoryDropdown();
         renderCategoryManager();
         await updateStorageMeter();
+        showToast(`ลบหมวดหมู่ "${catName}" แล้ว`, 'info');
     }
 }
 
@@ -253,7 +435,7 @@ function renderCategoryManager() {
 
 async function setMonthlyBudget() {
     const month = document.getElementById('monthSelector').value;
-    if (!month) return alert('กรุณาเลือกเดือนก่อนครับ');
+    if (!month) return showToast('กรุณาเลือกเดือนก่อนครับ', 'warning');
 
     const currentBudget = budgets[month] || 0;
     const input = prompt(`ตั้งงบประมาณรายจ่ายสำหรับเดือน ${month}:`, currentBudget);
@@ -267,8 +449,9 @@ async function setMonthlyBudget() {
             } catch(e) {}
             renderDashboard();
             await updateStorageMeter();
+            showToast(`ตั้งงบเดือน ${month} เป็น ${val.toLocaleString('th-TH')} บาทแล้ว`);
         } else {
-            alert('กรุณากรอกตัวเลขจำนวนเงินให้ถูกต้อง');
+            showToast('กรุณากรอกตัวเลขจำนวนเงินให้ถูกต้อง', 'warning');
         }
     }
 }
@@ -303,8 +486,9 @@ async function saveExpense() {
         const c = document.getElementById('expenseCategory').value;
         const n = document.getElementById('expenseName').value.trim();
         const a = parseFloat(document.getElementById('expenseAmount').value);
-        if(!n || isNaN(a) || a <= 0) return alert('กรุณากรอกข้อมูลให้ครบถ้วนครับ');
+        if(!n || isNaN(a) || a <= 0) return showToast('กรุณากรอกข้อมูลให้ครบถ้วนครับ', 'warning');
 
+        const saveAsTpl = document.getElementById('saveAsTemplateCheck')?.checked;
         const formattedDateStr = new Date(d).toLocaleString('th-TH');
 
         let targetItem = null;
@@ -339,14 +523,30 @@ async function saveExpense() {
         if (targetItem) {
             await dbPutExpense(targetItem);
         }
+
+        if (saveAsTpl) {
+            const exists = quickTemplates.some(t => t.type === currentRecordType && t.name === n && Number(t.amount) === a);
+            if (!exists) {
+                quickTemplates.push({
+                    id: 'tpl-' + generateUUID(),
+                    type: currentRecordType,
+                    name: n,
+                    amount: a,
+                    category: c
+                });
+                await dbSetSetting('quickTemplates', quickTemplates);
+                renderQuickTemplates();
+            }
+        }
         
         updateMonthDropdowns();
         updateAutocompleteDatalist();
         toggleForm(false);
         updateUI();
         await updateStorageMeter();
+        showToast(editId ? `อัปเดตรายการ "${n}" แล้ว` : `บันทึก "${n}" (${a.toLocaleString('th-TH')} บ.) แล้ว`);
     } catch (e) {
-        alert("เกิดข้อผิดพลาดในการบันทึก: " + e.message);
+        showToast("เกิดข้อผิดพลาดในการบันทึก: " + e.message, 'error');
     }
 }
 
@@ -371,14 +571,28 @@ function editExpense(id) {
 }
 
 async function deleteExpense(id) {
-    if(confirm('คุณต้องการลบรายการนี้ใช่หรือไม่?')) {
-        expenses = expenses.filter(i => i.id != id);
-        await dbDeleteExpense(id);
-        updateMonthDropdowns();
-        updateAutocompleteDatalist();
-        updateUI();
-        await updateStorageMeter();
-    }
+    const deletedItem = expenses.find(i => i.id == id);
+    if (!deletedItem) return;
+
+    expenses = expenses.filter(i => i.id != id);
+    await dbDeleteExpense(id);
+    updateMonthDropdowns();
+    updateAutocompleteDatalist();
+    updateUI();
+    await updateStorageMeter();
+
+    showToast(`ลบ "${deletedItem.name}" แล้ว`, 'info', {
+        label: 'เลิกทำ',
+        onClick: async () => {
+            expenses.push(deletedItem);
+            await dbPutExpense(deletedItem);
+            updateMonthDropdowns();
+            updateAutocompleteDatalist();
+            updateUI();
+            await updateStorageMeter();
+            showToast(`กู้คืน "${deletedItem.name}" เรียบร้อยแล้ว`);
+        }
+    });
 }
 
 function handleFilterChange() { currentPage = 1; updateUI(); }
@@ -481,3 +695,322 @@ function updateUI() {
         console.error("UI Update error:", e);
     }
 }
+
+/* =========================================================
+   Quick Templates (ปุ่มลัดจดด่วน)
+   ========================================================= */
+function renderQuickTemplates() {
+    const listEl = document.getElementById('quickTemplatesList');
+    if (!listEl) return;
+
+    if (!quickTemplates || quickTemplates.length === 0) {
+        listEl.innerHTML = '<span style="font-size:12px; color:var(--text-sub); padding:4px 0;">ยังไม่มีปุ่มลัด กด "+ เพิ่มปุ่มลัด" เพื่อสร้างรายการที่ใช้บ่อย</span>';
+        return;
+    }
+
+    listEl.innerHTML = quickTemplates.map(tpl => {
+        const isInc = tpl.type === 'income';
+        const sign = isInc ? '+' : '-';
+        return `
+        <div class="template-chip ${isInc ? 'income' : 'expense'}" onclick="applyQuickTemplate('${escapeHTML(tpl.id)}')">
+            <span>${escapeHTML(tpl.name)}</span>
+            <span class="template-chip-amount">${sign}${Number(tpl.amount || 0).toLocaleString('th-TH')}฿</span>
+            <button type="button" class="template-delete-btn" title="ลบปุ่มลัด" onclick="deleteQuickTemplate('${escapeHTML(tpl.id)}', event)">✕</button>
+        </div>`;
+    }).join('');
+}
+
+function openFormForTemplate() {
+    toggleForm(true);
+    const tplCheck = document.getElementById('saveAsTemplateCheck');
+    if (tplCheck) tplCheck.checked = true;
+    const nameInput = document.getElementById('expenseName');
+    if (nameInput) nameInput.focus();
+}
+
+async function applyQuickTemplate(tplId) {
+    const tpl = quickTemplates.find(t => t.id === tplId);
+    if (!tpl) return;
+
+    const now = new Date();
+    const localNow = new Date(now.getTime() - now.getTimezoneOffset() * 60000);
+    const rawDate = localNow.toISOString().slice(0, 16);
+    const formattedDateStr = now.toLocaleString('th-TH');
+
+    const newItem = {
+        id: generateUUID(),
+        type: tpl.type || 'expense',
+        category: tpl.category || (categories[tpl.type || 'expense']?.[0] || '📦 อื่นๆ'),
+        name: tpl.name,
+        amount: Number(tpl.amount),
+        date: formattedDateStr,
+        rawDate
+    };
+
+    expenses.push(newItem);
+    await dbPutExpense(newItem);
+    updateMonthDropdowns();
+    updateAutocompleteDatalist();
+    updateUI();
+    await updateStorageMeter();
+
+    showToast(`จดด่วน "${newItem.name}" (${newItem.amount.toLocaleString('th-TH')} บ.) แล้ว`, 'success', {
+        label: 'เลิกทำ',
+        onClick: async () => {
+            expenses = expenses.filter(e => e.id !== newItem.id);
+            await dbDeleteExpense(newItem.id);
+            updateMonthDropdowns();
+            updateAutocompleteDatalist();
+            updateUI();
+            await updateStorageMeter();
+            showToast(`ยกเลิกรายการ "${newItem.name}" แล้ว`, 'info');
+        }
+    });
+}
+
+async function deleteQuickTemplate(tplId, event) {
+    if (event) event.stopPropagation();
+    const tpl = quickTemplates.find(t => t.id === tplId);
+    if (!tpl) return;
+
+    quickTemplates = quickTemplates.filter(t => t.id !== tplId);
+    await dbSetSetting('quickTemplates', quickTemplates);
+    renderQuickTemplates();
+    showToast(`ลบปุ่มลัด "${tpl.name}" แล้ว`, 'info', {
+        label: 'เลิกทำ',
+        onClick: async () => {
+            quickTemplates.push(tpl);
+            await dbSetSetting('quickTemplates', quickTemplates);
+            renderQuickTemplates();
+        }
+    });
+}
+
+/* =========================================================
+   Recurring Transactions (รายการประจำทุกเดือน)
+   ========================================================= */
+function getCurrentYearMonth() {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function getPendingRecurringForMonth(ym) {
+    return (recurringItems || []).filter(r => r.lastAppliedMonth !== ym && r.lastSkippedMonth !== ym);
+}
+
+function renderRecurringDueBanner() {
+    const banner = document.getElementById('recurringDueBanner');
+    if (!banner) return;
+
+    const ym = getCurrentYearMonth();
+    const todayDay = new Date().getDate();
+    const pending = getPendingRecurringForMonth(ym);
+
+    if (pending.length === 0) {
+        banner.innerHTML = '';
+        return;
+    }
+
+    const itemsHtml = pending.map(r => {
+        const isInc = r.type === 'income';
+        const isDue = todayDay >= (Number(r.dayOfMonth) || 1);
+        const badge = isDue
+            ? `<span class="recurring-due-badge">ครบกำหนดวันที่ ${r.dayOfMonth}</span>`
+            : `<span class="recurring-due-badge upcoming">ทุกวันที่ ${r.dayOfMonth}</span>`;
+        return `
+        <div class="recurring-banner-item">
+            <div style="min-width:0;">
+                <div style="font-weight:600; color:var(--text-main);">${escapeHTML(r.name)} ${badge}</div>
+                <div style="font-size:11px; color:var(--text-sub);">${escapeHTML(r.category)} • <strong style="color:${isInc ? 'var(--income-color)' : 'var(--expense-color)'};">${isInc ? '+' : '-'}${Number(r.amount || 0).toLocaleString('th-TH')} บ.</strong></div>
+            </div>
+            <div class="recurring-banner-actions">
+                <button type="button" class="btn-rec-apply" onclick="applyRecurringItem('${escapeHTML(r.id)}')">ลงบัญชี</button>
+                <button type="button" class="btn-rec-skip" onclick="skipRecurringForMonth('${escapeHTML(r.id)}')">ข้าม</button>
+            </div>
+        </div>`;
+    }).join('');
+
+    banner.innerHTML = `
+    <div class="recurring-banner">
+        <div class="recurring-banner-header">
+            <span>🔁 รายการประจำเดือนนี้รอลงบัญชี (${pending.length})</span>
+            ${pending.length > 1 ? `<button type="button" class="btn-rec-apply" onclick="applyAllDueRecurring()">ลงทั้งหมด</button>` : ''}
+        </div>
+        <div class="recurring-banner-list">${itemsHtml}</div>
+    </div>`;
+}
+
+function buildRecurringExpenseRecord(rec, ym) {
+    const [yStr, mStr] = ym.split('-');
+    const year = parseInt(yStr, 10);
+    const monthIdx = parseInt(mStr, 10) - 1;
+    const maxDay = new Date(year, monthIdx + 1, 0).getDate();
+    const day = Math.min(Math.max(1, Number(rec.dayOfMonth) || 1), maxDay);
+    const dateObj = new Date(year, monthIdx, day, 9, 0);
+    const rawDate = `${year}-${mStr}-${String(day).padStart(2, '0')}T09:00`;
+    return {
+        id: generateUUID(),
+        type: rec.type || 'expense',
+        category: rec.category,
+        name: rec.name,
+        amount: Number(rec.amount),
+        date: dateObj.toLocaleString('th-TH'),
+        rawDate
+    };
+}
+
+async function applyRecurringItem(recId) {
+    const rec = recurringItems.find(r => r.id === recId);
+    if (!rec) return;
+
+    const ym = getCurrentYearMonth();
+    const prevApplied = rec.lastAppliedMonth || null;
+    const newItem = buildRecurringExpenseRecord(rec, ym);
+
+    expenses.push(newItem);
+    await dbPutExpense(newItem);
+    rec.lastAppliedMonth = ym;
+    await dbSetSetting('recurringItems', recurringItems);
+
+    updateMonthDropdowns();
+    updateAutocompleteDatalist();
+    renderRecurringDueBanner();
+    renderRecurringManager();
+    updateUI();
+    await updateStorageMeter();
+
+    showToast(`ลงบัญชีรายการประจำ "${rec.name}" แล้ว`, 'success', {
+        label: 'เลิกทำ',
+        onClick: async () => {
+            expenses = expenses.filter(e => e.id !== newItem.id);
+            await dbDeleteExpense(newItem.id);
+            rec.lastAppliedMonth = prevApplied;
+            await dbSetSetting('recurringItems', recurringItems);
+            updateMonthDropdowns();
+            renderRecurringDueBanner();
+            renderRecurringManager();
+            updateUI();
+            await updateStorageMeter();
+            showToast(`ยกเลิกรายการประจำ "${rec.name}" แล้ว`, 'info');
+        }
+    });
+}
+
+async function applyAllDueRecurring() {
+    const ym = getCurrentYearMonth();
+    const pending = getPendingRecurringForMonth(ym);
+    if (pending.length === 0) return;
+
+    for (const rec of pending) {
+        const newItem = buildRecurringExpenseRecord(rec, ym);
+        expenses.push(newItem);
+        await dbPutExpense(newItem);
+        rec.lastAppliedMonth = ym;
+    }
+    await dbSetSetting('recurringItems', recurringItems);
+
+    updateMonthDropdowns();
+    updateAutocompleteDatalist();
+    renderRecurringDueBanner();
+    renderRecurringManager();
+    updateUI();
+    await updateStorageMeter();
+    showToast(`ลงบัญชีรายการประจำทั้งหมด ${pending.length} รายการเรียบร้อยแล้ว!`);
+}
+
+async function skipRecurringForMonth(recId) {
+    const rec = recurringItems.find(r => r.id === recId);
+    if (!rec) return;
+
+    rec.lastSkippedMonth = getCurrentYearMonth();
+    await dbSetSetting('recurringItems', recurringItems);
+    renderRecurringDueBanner();
+    showToast(`ข้ามรายการ "${rec.name}" สำหรับเดือนนี้แล้ว`, 'info');
+}
+
+function updateRecurringCategoryDropdown() {
+    const typeEl = document.getElementById('recType');
+    const catEl = document.getElementById('recCategory');
+    if (!typeEl || !catEl) return;
+    const type = typeEl.value || 'expense';
+    catEl.innerHTML = (categories[type] || []).map(cat => `<option value="${cat}">${cat}</option>`).join('');
+}
+
+async function addRecurringItem() {
+    const type = document.getElementById('recType')?.value || 'expense';
+    const category = document.getElementById('recCategory')?.value || '';
+    const name = (document.getElementById('recName')?.value || '').trim();
+    const amount = parseFloat(document.getElementById('recAmount')?.value);
+    const dayOfMonth = Math.min(31, Math.max(1, parseInt(document.getElementById('recDay')?.value, 10) || 1));
+
+    if (!name || isNaN(amount) || amount <= 0) {
+        return showToast('กรุณากรอกชื่อรายการและจำนวนเงินให้ครบถ้วนครับ', 'warning');
+    }
+
+    recurringItems.push({
+        id: 'rec-' + generateUUID(),
+        type,
+        category,
+        name,
+        amount,
+        dayOfMonth,
+        lastAppliedMonth: null,
+        lastSkippedMonth: null
+    });
+
+    await dbSetSetting('recurringItems', recurringItems);
+    document.getElementById('recName').value = '';
+    document.getElementById('recAmount').value = '';
+    renderRecurringManager();
+    renderRecurringDueBanner();
+    await updateStorageMeter();
+    showToast(`เพิ่มรายการประจำ "${name}" (ทุกวันที่ ${dayOfMonth}) แล้ว`);
+}
+
+async function deleteRecurringItem(recId) {
+    const rec = recurringItems.find(r => r.id === recId);
+    if (!rec) return;
+
+    const ok = await showConfirm(`ต้องการลบรายการประจำ "${rec.name}" ใช่หรือไม่?`, {
+        title: 'ลบรายการประจำ',
+        confirmText: 'ลบรายการ',
+        danger: true
+    });
+    if (!ok) return;
+
+    recurringItems = recurringItems.filter(r => r.id !== recId);
+    await dbSetSetting('recurringItems', recurringItems);
+    renderRecurringManager();
+    renderRecurringDueBanner();
+    await updateStorageMeter();
+    showToast(`ลบรายการประจำ "${rec.name}" แล้ว`, 'info');
+}
+
+function renderRecurringManager() {
+    const container = document.getElementById('recurringManagerList');
+    if (!container) return;
+
+    if (!recurringItems || recurringItems.length === 0) {
+        container.innerHTML = '<div style="font-size:12px; color:var(--text-sub); padding:8px 0;">ยังไม่มีรายการประจำ (เช่น ค่าเช่า ค่าเน็ต เงินเดือน)</div>';
+        return;
+    }
+
+    const ym = getCurrentYearMonth();
+    container.innerHTML = recurringItems.map(r => {
+        const isInc = r.type === 'income';
+        const doneThisMonth = r.lastAppliedMonth === ym;
+        return `
+        <div class="category-manager-item">
+            <div>
+                <div style="font-weight:600;">${escapeHTML(r.name)} <small style="color:var(--text-sub);">(ทุกวันที่ ${r.dayOfMonth})</small></div>
+                <div style="font-size:11px; color:var(--text-sub);">
+                    ${escapeHTML(r.category)} •
+                    <strong style="color:${isInc ? 'var(--income-color)' : 'var(--expense-color)'};">${isInc ? '+' : '-'}${Number(r.amount || 0).toLocaleString('th-TH')} บ.</strong>
+                    ${doneThisMonth ? '<span style="color:var(--primary); font-weight:600;"> • ลงเดือนนี้แล้ว ✓</span>' : ''}
+                </div>
+            </div>
+            <button type="button" class="btn-delete" onclick="deleteRecurringItem('${escapeHTML(r.id)}')">ลบ</button>
+        </div>`;
+    }).join('');
+}
+

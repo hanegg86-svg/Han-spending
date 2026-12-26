@@ -263,3 +263,610 @@ li:active { transform: scale(0.99); }
 
 @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes slideDown { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes toastIn { from { opacity: 0; transform: translateY(14px) scale(0.96); } to { opacity: 1; transform: translateY(0) scale(1); } }
+
+/* =========================================================
+   Toast Notification
+   ========================================================= */
+.toast-container {
+    position: fixed;
+    bottom: 78px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: calc(100% - 32px);
+    max-width: 448px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    z-index: 10050;
+    pointer-events: none;
+}
+.toast {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 11px 14px;
+    border-radius: 12px;
+    font-size: 13px;
+    font-weight: 500;
+    color: #ffffff;
+    background: #0f172a;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.24);
+    animation: toastIn 0.22s ease;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.toast.toast-success { background: #065f46; }
+.toast.toast-error { background: #991b1b; }
+.toast.toast-warning { background: #92400e; }
+.toast.toast-info { background: #1e3a8a; }
+.toast.toast-hide { opacity: 0; transform: translateY(8px); }
+.toast-msg { flex: 1; line-height: 1.35; }
+.toast-action-btn {
+    border: none;
+    background: rgba(255, 255, 255, 0.2);
+    color: #ffffff;
+    font-family: 'Kanit', sans-serif;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 11px;
+    border-radius: 8px;
+    white-space: nowrap;
+}
+.toast-action-btn:hover { background: rgba(255, 255, 255, 0.32); }
+
+/* =========================================================
+   Custom Confirm / Info Modal
+   ========================================================= */
+.modal-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.55);
+    backdrop-filter: blur(3px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    z-index: 10100;
+}
+.modal-overlay.open { display: flex; animation: fadeIn 0.16s ease; }
+.modal-box {
+    width: 100%;
+    max-width: 380px;
+    background: var(--card-bg);
+    border-radius: 16px;
+    padding: 18px;
+    box-shadow: 0 20px 45px rgba(15, 23, 42, 0.25);
+}
+.modal-title {
+    margin: 0 0 8px 0;
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--text-main);
+}
+.modal-body {
+    margin: 0 0 16px 0;
+    font-size: 13px;
+    color: var(--text-sub);
+    white-space: pre-line;
+    line-height: 1.55;
+    max-height: 55vh;
+    overflow-y: auto;
+}
+.modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+.btn-modal-cancel, .btn-modal-confirm {
+    border: none;
+    border-radius: 10px;
+    padding: 8px 14px;
+    font-family: 'Kanit', sans-serif;
+    font-size: 13px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+.btn-modal-cancel { background: #e2e8f0; color: var(--text-main); }
+.btn-modal-confirm { background: var(--primary); color: #ffffff; }
+.btn-modal-confirm.danger { background: var(--expense-color); }
+
+/* =========================================================
+   Slip Scanner (Gemini Vision)
+   ========================================================= */
+.slip-scan-box {
+    background: linear-gradient(135deg, #eef2ff 0%, #ecfdf5 100%);
+    border: 1.5px dashed #6366f1;
+    border-radius: 12px;
+    padding: 10px 12px;
+    margin-bottom: 14px;
+}
+.slip-scan-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+.slip-scan-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    background: linear-gradient(135deg, #4f46e5, #6366f1);
+    color: #ffffff;
+    font-family: 'Kanit', sans-serif;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 8px 12px;
+    border-radius: 10px;
+    border: none;
+    white-space: nowrap;
+}
+.slip-scan-hint {
+    font-size: 11px;
+    color: #4338ca;
+    line-height: 1.35;
+}
+.slip-scan-status {
+    margin-top: 8px;
+    display: none;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--text-main);
+    background: rgba(255, 255, 255, 0.85);
+    padding: 6px 8px;
+    border-radius: 8px;
+}
+.slip-scan-status.show { display: flex; }
+.slip-preview-thumb {
+    width: 38px;
+    height: 38px;
+    object-fit: cover;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    flex-shrink: 0;
+}
+
+.save-template-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text-sub);
+    margin: 4px 0 12px 0;
+    user-select: none;
+}
+.save-template-check input[type="checkbox"] {
+    width: 16px;
+    height: 16px;
+    accent-color: var(--primary);
+    margin: 0;
+}
+
+/* =========================================================
+   Quick Templates Bar
+   ========================================================= */
+.quick-templates-section {
+    margin-bottom: 14px;
+}
+.quick-templates-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-sub);
+}
+.quick-templates-list {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+    scrollbar-width: none;
+}
+.quick-templates-list::-webkit-scrollbar { display: none; }
+.template-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 6px 10px 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-main);
+    white-space: nowrap;
+    box-shadow: var(--shadow-sm);
+    transition: transform 0.12s ease, border-color 0.15s ease;
+}
+.template-chip:active { transform: scale(0.96); }
+.template-chip.income { border-color: #a7f3d0; background: #ecfdf5; }
+.template-chip.expense { border-color: #fecaca; background: #fff5f5; }
+.template-chip-amount {
+    font-weight: 700;
+    font-size: 12px;
+}
+.template-chip.income .template-chip-amount { color: var(--income-color); }
+.template-chip.expense .template-chip-amount { color: var(--expense-color); }
+.template-delete-btn {
+    border: none;
+    background: rgba(15, 23, 42, 0.08);
+    color: var(--text-sub);
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    font-size: 11px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+}
+.template-add-btn {
+    border: 1px dashed var(--primary);
+    background: var(--primary-light);
+    color: var(--primary-hover);
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-family: 'Kanit', sans-serif;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+/* =========================================================
+   Recurring Due Banner & Settings Manager
+   ========================================================= */
+.recurring-banner {
+    background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+    border: 1px solid #fcd34d;
+    border-radius: 14px;
+    padding: 12px 14px;
+    margin-bottom: 14px;
+    box-shadow: var(--shadow-sm);
+    animation: fadeIn 0.2s ease;
+}
+.recurring-banner-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+    font-size: 13px;
+    font-weight: 700;
+    color: #92400e;
+}
+.recurring-banner-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.recurring-banner-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    background: rgba(255, 255, 255, 0.85);
+    padding: 8px 10px;
+    border-radius: 10px;
+    font-size: 12px;
+}
+.recurring-banner-actions {
+    display: flex;
+    gap: 4px;
+    flex-shrink: 0;
+}
+.btn-rec-apply {
+    border: none;
+    background: var(--primary);
+    color: #ffffff;
+    font-family: 'Kanit', sans-serif;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 5px 9px;
+    border-radius: 7px;
+}
+.btn-rec-skip {
+    border: none;
+    background: #e2e8f0;
+    color: var(--text-sub);
+    font-family: 'Kanit', sans-serif;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 5px 8px;
+    border-radius: 7px;
+}
+.recurring-due-badge {
+    display: inline-block;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: #fee2e2;
+    color: #b91c1c;
+    margin-left: 4px;
+}
+.recurring-due-badge.upcoming {
+    background: #e0f2fe;
+    color: #0369a1;
+}
+
+/* =========================================================
+   AI Monthly/Yearly Insights Card (Dashboard)
+   ========================================================= */
+.ai-insight-card {
+    background: linear-gradient(135deg, #eef2ff 0%, #f5f3ff 100%);
+    border: 1px solid #c7d2fe;
+    border-radius: var(--radius);
+    padding: 14px 16px;
+    margin-top: 16px;
+    box-shadow: var(--shadow-sm);
+}
+.ai-insight-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+}
+.ai-insight-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: #312e81;
+}
+.ai-insight-btn {
+    border: none;
+    background: linear-gradient(135deg, #4f46e5, #7c3aed);
+    color: #ffffff;
+    font-family: 'Kanit', sans-serif;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 7px 12px;
+    border-radius: 10px;
+    white-space: nowrap;
+}
+.ai-insight-btn:disabled { opacity: 0.65; }
+.ai-insight-body {
+    font-size: 13px;
+    color: #1e293b;
+    line-height: 1.6;
+    background: rgba(255, 255, 255, 0.8);
+    border-radius: 10px;
+    padding: 10px 12px;
+}
+.ai-insight-body ul {
+    margin: 4px 0;
+    padding-left: 18px;
+}
+.ai-insight-body li {
+    margin-bottom: 6px;
+}
+
+/* =========================================================
+   Theme Toggle Button & Backup Reminder Banner
+   ========================================================= */
+.theme-toggle-btn {
+    width: 38px;
+    height: 38px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--card-bg);
+    color: var(--text-main);
+    font-size: 18px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: var(--shadow-sm);
+    transition: transform 0.15s ease, background 0.2s ease, border-color 0.2s ease;
+    flex-shrink: 0;
+}
+.theme-toggle-btn:active { transform: scale(0.92); }
+
+.backup-reminder-banner {
+    background: linear-gradient(135deg, #eff6ff 0%, #dbeafe 100%);
+    border: 1px solid #93c5fd;
+    border-radius: 14px;
+    padding: 12px 14px;
+    margin-bottom: 14px;
+    box-shadow: var(--shadow-sm);
+    animation: fadeIn 0.2s ease;
+}
+.backup-reminder-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+}
+.backup-reminder-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #1e3a8a;
+}
+.backup-reminder-desc {
+    font-size: 11px;
+    color: #1d4ed8;
+    margin-top: 2px;
+    line-height: 1.4;
+}
+.backup-reminder-actions {
+    display: flex;
+    gap: 6px;
+    margin-top: 10px;
+}
+.btn-backup-now {
+    flex: 1;
+    border: none;
+    background: #2563eb;
+    color: #ffffff;
+    font-family: 'Kanit', sans-serif;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 7px 10px;
+    border-radius: 8px;
+}
+.btn-backup-later {
+    border: none;
+    background: rgba(30, 58, 138, 0.12);
+    color: #1e3a8a;
+    font-family: 'Kanit', sans-serif;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 7px 12px;
+    border-radius: 8px;
+}
+
+/* =========================================================
+   Dark Mode Theme ([data-theme="dark"])
+   ========================================================= */
+[data-theme="dark"] {
+    --primary: #10b981;
+    --primary-hover: #059669;
+    --primary-light: #064e3b;
+    --income-color: #34d399;
+    --expense-color: #f87171;
+    --bg-color: #0f172a;
+    --card-bg: #1e293b;
+    --text-main: #f1f5f9;
+    --text-sub: #94a3b8;
+    --border: #334155;
+    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+    --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
+    --shadow-lg: 0 10px 25px -5px rgba(0, 0, 0, 0.5);
+}
+
+[data-theme="dark"] body {
+    background-color: var(--bg-color);
+    color: var(--text-main);
+}
+[data-theme="dark"] .version-badge {
+    background: #0c4a6e;
+    color: #7dd3fc;
+}
+[data-theme="dark"] .bottom-nav {
+    background: rgba(15, 23, 42, 0.96);
+    border-top-color: var(--border);
+}
+[data-theme="dark"] input,
+[data-theme="dark"] select {
+    background-color: #0f172a;
+    color: var(--text-main);
+    border-color: var(--border);
+}
+[data-theme="dark"] input::placeholder {
+    color: #64748b;
+}
+[data-theme="dark"] .sub-tabs,
+[data-theme="dark"] .type-selector {
+    background: #0f172a;
+    border: 1px solid var(--border);
+}
+[data-theme="dark"] .sub-tab.active,
+[data-theme="dark"] .type-btn.active {
+    background: var(--card-bg);
+    color: var(--text-main);
+}
+[data-theme="dark"] .btn-clear,
+[data-theme="dark"] .btn-page,
+[data-theme="dark"] .btn-modal-cancel,
+[data-theme="dark"] .btn-rec-skip {
+    background: #334155;
+    color: var(--text-main);
+}
+[data-theme="dark"] .progress-bar-bg {
+    background: #334155;
+}
+[data-theme="dark"] .summary-card.bg-income {
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(16, 185, 129, 0.35);
+}
+[data-theme="dark"] .summary-card.bg-expense {
+    background: rgba(239, 68, 68, 0.14);
+    border-color: rgba(239, 68, 68, 0.35);
+}
+[data-theme="dark"] .calendar-day-name {
+    background: #334155;
+    color: #cbd5e1;
+}
+[data-theme="dark"] .calendar-cell:hover {
+    background: #334155;
+}
+[data-theme="dark"] .calendar-cell.today {
+    background: rgba(16, 185, 129, 0.18);
+}
+[data-theme="dark"] .trend-table th {
+    background-color: #0f172a;
+    color: var(--text-main);
+}
+[data-theme="dark"] .trend-table tfoot tr td {
+    background-color: #0f172a;
+}
+[data-theme="dark"] .slip-scan-box {
+    background: linear-gradient(135deg, rgba(79, 70, 229, 0.18) 0%, rgba(16, 185, 129, 0.14) 100%);
+    border-color: #818cf8;
+}
+[data-theme="dark"] .slip-scan-box div[style*="color: #312e81"],
+[data-theme="dark"] .slip-scan-hint {
+    color: #c7d2fe !important;
+}
+[data-theme="dark"] .slip-scan-status {
+    background: rgba(15, 23, 42, 0.85);
+    color: var(--text-main);
+}
+[data-theme="dark"] .template-chip.income {
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(16, 185, 129, 0.4);
+}
+[data-theme="dark"] .template-chip.expense {
+    background: rgba(239, 68, 68, 0.14);
+    border-color: rgba(239, 68, 68, 0.4);
+}
+[data-theme="dark"] .template-delete-btn {
+    background: rgba(255, 255, 255, 0.12);
+    color: #cbd5e1;
+}
+[data-theme="dark"] .template-add-btn {
+    background: rgba(16, 185, 129, 0.16);
+    color: #34d399;
+}
+[data-theme="dark"] .recurring-banner {
+    background: linear-gradient(135deg, rgba(180, 83, 9, 0.25) 0%, rgba(146, 64, 14, 0.22) 100%);
+    border-color: rgba(251, 191, 36, 0.45);
+}
+[data-theme="dark"] .recurring-banner-header {
+    color: #fde68a;
+}
+[data-theme="dark"] .recurring-banner-item {
+    background: rgba(15, 23, 42, 0.75);
+}
+[data-theme="dark"] .ai-insight-card {
+    background: linear-gradient(135deg, rgba(79, 70, 229, 0.2) 0%, rgba(124, 58, 237, 0.18) 100%);
+    border-color: rgba(129, 140, 248, 0.4);
+}
+[data-theme="dark"] .ai-insight-title {
+    color: #c7d2fe;
+}
+[data-theme="dark"] .ai-insight-body {
+    background: rgba(15, 23, 42, 0.78);
+    color: var(--text-main);
+}
+[data-theme="dark"] .backup-reminder-banner {
+    background: linear-gradient(135deg, rgba(37, 99, 235, 0.22) 0%, rgba(29, 78, 216, 0.18) 100%);
+    border-color: rgba(96, 165, 250, 0.45);
+}
+[data-theme="dark"] .backup-reminder-title {
+    color: #bfdbfe;
+}
+[data-theme="dark"] .backup-reminder-desc {
+    color: #93c5fd;
+}
+[data-theme="dark"] .btn-backup-later {
+    background: rgba(147, 197, 253, 0.16);
+    color: #dbeafe;
+}
+
+

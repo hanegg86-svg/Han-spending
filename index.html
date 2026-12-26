@@ -4,19 +4,23 @@
     <meta charset="UTF-8">
     <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <!-- Meta Tags บังคับล้างแคช ป้องกันเบราว์เซอร์จำหน้าเก่า -->
-    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-    <meta http-equiv="Pragma" content="no-cache">
-    <meta http-equiv="Expires" content="0">
-    <title>บันทึกรายรับ-รายจ่าย (IndexedDB Edition v13)</title>
+    <title>บันทึกรายรับ-รายจ่าย (PWA Edition v14)</title>
     <link rel="manifest" href="./manifest.json">
-    <meta name="theme-color" content="#10b981">
+    <meta name="theme-color" id="metaThemeColor" content="#10b981">
     <link rel="icon" type="image/png" sizes="32x32" href="./icons/favicon-32.png">
     <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
     <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="apple-mobile-web-app-title" content="รายรับ-รายจ่าย">
+    <script>
+        (function() {
+            try {
+                const saved = localStorage.getItem('appTheme');
+                if (saved === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
+            } catch (e) {}
+        })();
+    </script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <link href="https://fonts.googleapis.com/css2?family=Kanit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="./styles.css">
@@ -48,13 +52,25 @@
 
 <div class="container">
     <div class="app-header">
-        <h2>บันทึกรายรับ-รายจ่าย 💰 <span class="version-badge">v13 (IndexedDB)</span></h2>
+        <h2>บันทึกรายรับ-รายจ่าย 💰 <span class="version-badge">v14 (PWA)</span></h2>
+        <button type="button" id="btnThemeToggle" class="theme-toggle-btn" onclick="toggleTheme()" title="สลับโหมดมืด/สว่าง">🌙</button>
     </div>
 
     <!-- TAB 1: บันทึก -->
     <div id="tab-record" class="tab-content active">
         <div class="form-container" id="formExpense">
             <input type="hidden" id="editItemId" value="">
+            <div class="slip-scan-box">
+                <div class="slip-scan-row">
+                    <div>
+                        <div style="font-size: 13px; font-weight: 700; color: #312e81;">📷 สแกนสลิป / ใบเสร็จ (AI)</div>
+                        <div class="slip-scan-hint">อัปโหลดรูปสลิป ให้ AI ดึงยอด วันที่ และหมวดให้อัตโนมัติ</div>
+                    </div>
+                    <label for="slipFileInput" class="slip-scan-btn" id="btnSlipScan">✨ เลือกรูป</label>
+                    <input type="file" id="slipFileInput" accept="image/*" style="display: none;" onchange="handleSlipScan(event)">
+                </div>
+                <div id="slipScanStatus" class="slip-scan-status"></div>
+            </div>
             <div class="input-group">
                 <label>ประเภทรายการ:</label>
                 <div class="type-selector">
@@ -82,7 +98,22 @@
                 <label>จำนวนเงิน (บาท):</label>
                 <input type="number" id="expenseAmount" placeholder="0.00" step="0.01">
             </div>
+            <label class="save-template-check">
+                <input type="checkbox" id="saveAsTemplateCheck">
+                <span>⭐ บันทึกเป็นปุ่มลัดรายการที่ใช้บ่อยด้วย</span>
+            </label>
             <button class="btn btn-success" id="btnSaveRecord" onclick="saveExpense()">บันทึกรายการ</button>
+        </div>
+
+        <div id="backupReminderBanner"></div>
+        <div id="recurringDueBanner"></div>
+
+        <div class="quick-templates-section" id="quickTemplatesSection">
+            <div class="quick-templates-header">
+                <span>⚡ จดด่วน (กด 1 ทีบันทึกทันที)</span>
+                <button type="button" class="template-add-btn" onclick="openFormForTemplate()">+ เพิ่มปุ่มลัด</button>
+            </div>
+            <div class="quick-templates-list" id="quickTemplatesList"></div>
         </div>
 
         <div class="sub-tabs">
@@ -185,6 +216,16 @@
             <div class="total-box-amount" id="dashTotal" style="color:#38bdf8;">0.00 <span style="font-size:16px;">บาท</span></div>
         </div>
 
+        <div class="ai-insight-card">
+            <div class="ai-insight-header">
+                <div class="ai-insight-title">🤖 AI สรุปพฤติกรรมการใช้จ่าย</div>
+                <button type="button" class="ai-insight-btn" id="btnAiInsight" onclick="analyzeSpendingWithAI()">✨ วิเคราะห์ด้วย AI</button>
+            </div>
+            <div id="aiInsightResult" class="ai-insight-body" style="color: var(--text-sub); font-size: 12px;">
+                กดปุ่ม "วิเคราะห์ด้วย AI" เพื่อให้ Gemini สรุปภาพรวม เทียบเดือนก่อนหน้า และแนะนำจุดที่ประหยัดเพิ่มได้ครับ
+            </div>
+        </div>
+
         <h4 style="margin: 20px 0 10px 0; font-size: 14px; color: var(--text-main);">📊 เปรียบเทียบรายรับ - รายจ่าย</h4>
         <div class="chart-container">
             <canvas id="compareChart"></canvas>
@@ -228,6 +269,9 @@
                 <span id="storagePercentText">0%</span>
                 <span id="storageTotalText">ความจุทั้งหมด: -</span>
             </div>
+            <div id="lastBackupInfoText" style="font-size: 11px; color: var(--text-sub); margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border);">
+                💾 สำรองข้อมูลล่าสุด: ยังไม่เคยสำรองข้อมูล
+            </div>
             <button class="btn btn-clear" onclick="updateStorageMeter()" style="width: 100%; margin-top: 10px; font-size: 12px; padding: 6px;">🔄 รีเฟรชข้อมูลพื้นที่</button>
         </div>
 
@@ -249,13 +293,66 @@
         <div id="customCategoryList"></div>
 
         <hr style="margin: 20px 0; border: 0; border-top: 1px solid var(--border);">
+        <h4 style="font-size:15px;">🔁 รายการประจำทุกเดือน (Recurring)</h4>
+        <div class="input-group">
+            <label>ประเภท:</label>
+            <select id="recType" onchange="updateRecurringCategoryDropdown()">
+                <option value="expense">💸 รายจ่ายประจำ</option>
+                <option value="income">💰 รายรับประจำ</option>
+            </select>
+        </div>
+        <div class="input-group">
+            <label>หมวดหมู่:</label>
+            <select id="recCategory"></select>
+        </div>
+        <div class="input-group">
+            <label>ชื่อรายการ:</label>
+            <input type="text" id="recName" placeholder="เช่น ค่าเช่าห้อง, ค่าเน็ต, เงินเดือน">
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+            <div class="input-group">
+                <label>จำนวนเงิน (บาท):</label>
+                <input type="number" id="recAmount" placeholder="0.00" step="0.01">
+            </div>
+            <div class="input-group">
+                <label>ทุกวันที่ของเดือน (1-31):</label>
+                <input type="number" id="recDay" min="1" max="31" value="1">
+            </div>
+        </div>
+        <button class="btn btn-success" onclick="addRecurringItem()" style="margin-bottom: 14px;">+ เพิ่มรายการประจำ</button>
+        <div id="recurringManagerList" style="margin-bottom: 16px;"></div>
+
+        <hr style="margin: 20px 0; border: 0; border-top: 1px solid var(--border);">
         <h4 style="font-size:15px;">🤖 ตั้งค่า Gemini AI</h4>
         <div class="input-group">
             <label>Gemini API Key:</label>
             <input type="password" id="geminiApiKey" placeholder="AIzaSy..." onchange="saveGeminiKey()">
         </div>
+        <div class="input-group">
+            <label>โมเดล AI (สำหรับจัดหมวด, สแกนสลิป, วิเคราะห์):</label>
+            <select id="geminiModelSelect" onchange="saveGeminiModel()">
+                <option value="gemini-2.5-flash">gemini-2.5-flash (แนะนำ — รองรับสแกนสลิป & วิเคราะห์)</option>
+                <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (ประหยัด & เร็ว)</option>
+                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+            </select>
+        </div>
     </div>
 
+</div>
+
+<!-- Toast Notification Container -->
+<div id="toastContainer" class="toast-container"></div>
+
+<!-- Custom Confirm / Info Modal -->
+<div id="appModalOverlay" class="modal-overlay" onclick="if (event.target === this) resolveAppModal(false)">
+    <div class="modal-box">
+        <h4 id="appModalTitle" class="modal-title">ยืนยันการทำรายการ</h4>
+        <p id="appModalBody" class="modal-body"></p>
+        <div class="modal-actions">
+            <button type="button" id="appModalCancelBtn" class="btn-modal-cancel" onclick="resolveAppModal(false)">ยกเลิก</button>
+            <button type="button" id="appModalConfirmBtn" class="btn-modal-confirm" onclick="resolveAppModal(true)">ยืนยัน</button>
+        </div>
+    </div>
 </div>
 
 <script src="./db.js"></script>

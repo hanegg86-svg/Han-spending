@@ -2,15 +2,12 @@
    db.js — State หลัก, IndexedDB, Storage Meter และ Import/Export
    ========================================================= */
 
-// คำสั่งล้างแคชเก่าใน Browser Storage ทันทีที่โหลด
-if ('caches' in window) {
-    caches.keys().then(names => {
-        for (let name of names) caches.delete(name);
-    });
-}
-if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.getRegistrations().then(registrations => {
-        for (let r of registrations) r.unregister();
+// ลงทะเบียน Service Worker สำหรับใช้งานแบบ Offline (PWA)
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+    window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').catch((err) => {
+            console.warn('Service Worker registration skipped:', err);
+        });
     });
 }
 
@@ -22,6 +19,140 @@ let defaultCategories = {
 };
 let categories = defaultCategories;
 
+const defaultQuickTemplates = [
+    { id: 'tpl-coffee', type: 'expense', name: 'กาแฟ', amount: 60, category: '🍔 อาหาร/เครื่องดื่ม' },
+    { id: 'tpl-lunch', type: 'expense', name: 'ข้าวกลางวัน', amount: 65, category: '🍔 อาหาร/เครื่องดื่ม' },
+    { id: 'tpl-commute', type: 'expense', name: 'ค่าเดินทาง', amount: 45, category: '🚗 การเดินทาง' }
+];
+let quickTemplates = [];
+let recurringItems = [];
+let geminiModel = 'gemini-2.5-flash';
+let lastBackupAt = null;
+let backupReminderDismissedUntil = null;
+const BACKUP_REMINDER_DAYS = 14;
+
+/* =========================================================
+   Dark Mode Theme Management
+   ========================================================= */
+function applyTheme(theme) {
+    const isDark = theme === 'dark';
+    if (isDark) document.documentElement.setAttribute('data-theme', 'dark');
+    else document.documentElement.removeAttribute('data-theme');
+
+    const btn = document.getElementById('btnThemeToggle');
+    if (btn) btn.textContent = isDark ? '☀️' : '🌙';
+
+    const metaTheme = document.getElementById('metaThemeColor');
+    if (metaTheme) metaTheme.setAttribute('content', isDark ? '#0f172a' : '#10b981');
+
+    if (typeof Chart !== 'undefined' && Chart.defaults) {
+        Chart.defaults.color = isDark ? '#cbd5e1' : '#334155';
+        Chart.defaults.borderColor = isDark ? '#334155' : '#e2e8f0';
+    }
+}
+
+async function toggleTheme() {
+    const isCurrentlyDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    const nextTheme = isCurrentlyDark ? 'light' : 'dark';
+    applyTheme(nextTheme);
+    try {
+        localStorage.setItem('appTheme', nextTheme);
+        await dbSetSetting('appTheme', nextTheme);
+    } catch (e) {}
+
+    const dashTab = document.getElementById('tab-dashboard');
+    if (dashTab && dashTab.classList.contains('active') && typeof renderDashboard === 'function') {
+        renderDashboard();
+    }
+    showToast(nextTheme === 'dark' ? 'เปลี่ยนเป็นโหมดมืดแล้ว 🌙' : 'เปลี่ยนเป็นโหมดสว่างแล้ว ☀️', 'info');
+}
+
+/* =========================================================
+   Backup Reminder (แจ้งเตือนสำรองข้อมูลอัตโนมัติ)
+   ========================================================= */
+async function recordBackupTimestamp() {
+    lastBackupAt = new Date().toISOString();
+    backupReminderDismissedUntil = null;
+    try {
+        localStorage.setItem('lastBackupAt', lastBackupAt);
+        localStorage.removeItem('backupReminderDismissedUntil');
+        await dbSetSetting('lastBackupAt', lastBackupAt);
+        await dbSetSetting('backupReminderDismissedUntil', null);
+    } catch (e) {}
+    renderBackupReminder();
+    updateLastBackupInfoUI();
+}
+
+async function dismissBackupReminder() {
+    const until = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    backupReminderDismissedUntil = until;
+    try {
+        localStorage.setItem('backupReminderDismissedUntil', until);
+        await dbSetSetting('backupReminderDismissedUntil', until);
+    } catch (e) {}
+    renderBackupReminder();
+    showToast('จะเตือนสำรองข้อมูลอีกครั้งใน 7 วัน', 'info');
+}
+
+function updateLastBackupInfoUI() {
+    const el = document.getElementById('lastBackupInfoText');
+    if (!el) return;
+    if (!lastBackupAt) {
+        el.textContent = '💾 สำรองข้อมูลล่าสุด: ยังไม่เคยสำรองข้อมูล';
+        return;
+    }
+    const dt = new Date(lastBackupAt);
+    const daysAgo = Math.floor((Date.now() - dt.getTime()) / (1000 * 60 * 60 * 24));
+    const dateText = dt.toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' });
+    el.textContent = `💾 สำรองข้อมูลล่าสุด: ${dateText} (${daysAgo === 0 ? 'วันนี้' : daysAgo + ' วันที่แล้ว'})`;
+}
+
+function renderBackupReminder() {
+    const container = document.getElementById('backupReminderBanner');
+    if (!container) return;
+
+    if (!expenses || expenses.length === 0) {
+        container.innerHTML = '';
+        return;
+    }
+
+    if (backupReminderDismissedUntil && new Date(backupReminderDismissedUntil).getTime() > Date.now()) {
+        container.innerHTML = '';
+        return;
+    }
+
+    let shouldRemind = false;
+    let descText = '';
+
+    if (!lastBackupAt) {
+        if (expenses.length >= 5) {
+            shouldRemind = true;
+            descText = `คุณมีข้อมูล ${expenses.length} รายการ และยังไม่เคยสำรองข้อมูล แนะนำให้กด Backup JSON เก็บไว้กันข้อมูลหาย`;
+        }
+    } else {
+        const daysAgo = Math.floor((Date.now() - new Date(lastBackupAt).getTime()) / (1000 * 60 * 60 * 24));
+        if (daysAgo >= BACKUP_REMINDER_DAYS) {
+            shouldRemind = true;
+            descText = `ไม่ได้สำรองข้อมูลมาแล้ว ${daysAgo} วัน แนะนำให้ดาวน์โหลดไฟล์ Backup JSON เก็บไว้`;
+        }
+    }
+
+    if (!shouldRemind) {
+        container.innerHTML = '';
+        return;
+    }
+
+    container.innerHTML = `
+    <div class="backup-reminder-banner">
+        <div class="backup-reminder-title">💾 ถึงเวลาสำรองข้อมูลแล้ว</div>
+        <div class="backup-reminder-desc">${descText}</div>
+        <div class="backup-reminder-actions">
+            <button type="button" class="btn-backup-now" onclick="exportToJSON()">💾 Backup (JSON) ทันที</button>
+            <button type="button" class="btn-backup-later" onclick="dismissBackupReminder()">เตือนใน 7 วัน</button>
+        </div>
+    </div>`;
+}
+
 let currentPage = 1;
 const itemsPerPage = 10;
 let currentRecordType = 'expense'; 
@@ -31,6 +162,84 @@ let dashboardViewMode = 'month';
 let compareChartInstance = null;
 let categoryChartInstance = null;
 let stackedTrendChartInstance = null;
+
+/* =========================================================
+   Toast Notification & Custom Confirm/Info Modal
+   ========================================================= */
+function showToast(message, type = 'success', action = null) {
+    const container = document.getElementById('toastContainer');
+    if (!container) return;
+
+    const toast = document.createElement('div');
+    toast.className = `toast toast-${type}`;
+
+    const icons = { success: '✅', error: '❌', warning: '⚠️', info: 'ℹ️' };
+    const textSpan = document.createElement('span');
+    textSpan.className = 'toast-msg';
+    textSpan.textContent = `${icons[type] || ''} ${message}`.trim();
+    toast.appendChild(textSpan);
+
+    let dismissed = false;
+    const dismiss = () => {
+        if (dismissed) return;
+        dismissed = true;
+        toast.classList.add('toast-hide');
+        setTimeout(() => toast.remove(), 220);
+    };
+
+    if (action && action.label && typeof action.onClick === 'function') {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'toast-action-btn';
+        btn.textContent = action.label;
+        btn.onclick = () => {
+            action.onClick();
+            dismiss();
+        };
+        toast.appendChild(btn);
+    }
+
+    container.appendChild(toast);
+    const duration = action ? 5500 : 3200;
+    setTimeout(dismiss, duration);
+}
+
+let _modalResolve = null;
+
+function showConfirm(message, options = {}) {
+    return new Promise((resolve) => {
+        const overlay = document.getElementById('appModalOverlay');
+        const titleEl = document.getElementById('appModalTitle');
+        const bodyEl = document.getElementById('appModalBody');
+        const cancelBtn = document.getElementById('appModalCancelBtn');
+        const confirmBtn = document.getElementById('appModalConfirmBtn');
+
+        if (!overlay || !titleEl || !bodyEl || !cancelBtn || !confirmBtn) {
+            resolve(options.infoOnly ? true : window.confirm(message));
+            return;
+        }
+
+        _modalResolve = resolve;
+        titleEl.textContent = options.title || (options.infoOnly ? 'รายละเอียด' : 'ยืนยันการทำรายการ');
+        bodyEl.textContent = message;
+        confirmBtn.textContent = options.confirmText || (options.infoOnly ? 'ปิด' : 'ยืนยัน');
+        cancelBtn.textContent = options.cancelText || 'ยกเลิก';
+        cancelBtn.style.display = options.infoOnly ? 'none' : 'inline-flex';
+        confirmBtn.className = options.danger ? 'btn-modal-confirm danger' : 'btn-modal-confirm';
+
+        overlay.classList.add('open');
+    });
+}
+
+function resolveAppModal(result) {
+    const overlay = document.getElementById('appModalOverlay');
+    if (overlay) overlay.classList.remove('open');
+    if (_modalResolve) {
+        const fn = _modalResolve;
+        _modalResolve = null;
+        fn(result);
+    }
+}
 
 /* =========================================================
    IndexedDB Management Core
@@ -193,6 +402,12 @@ async function loadAllData() {
         const dbBudgets = await dbGetSetting('budgets');
         const dbCats = await dbGetSetting('categories');
         const dbKey = await dbGetSetting('geminiApiKey');
+        const dbTemplates = await dbGetSetting('quickTemplates');
+        const dbRecurring = await dbGetSetting('recurringItems');
+        const dbModel = await dbGetSetting('geminiModel');
+        const dbTheme = await dbGetSetting('appTheme');
+        const dbLastBackup = await dbGetSetting('lastBackupAt');
+        const dbBackupDismissed = await dbGetSetting('backupReminderDismissedUntil');
 
         // Migrate expenses if IndexedDB is empty but localStorage has data
         if (dbExp.length === 0 && localExp) {
@@ -227,7 +442,17 @@ async function loadAllData() {
             categories = dbCats || defaultCategories;
         }
 
-        // Migrate Gemini API Key
+        // Load Quick Templates & Recurring Items
+        quickTemplates = Array.isArray(dbTemplates) ? dbTemplates : [...defaultQuickTemplates];
+        recurringItems = Array.isArray(dbRecurring) ? dbRecurring : [];
+
+        // Load Theme & Backup Reminder metadata
+        const savedTheme = dbTheme || localStorage.getItem('appTheme') || 'light';
+        applyTheme(savedTheme);
+        lastBackupAt = dbLastBackup || localStorage.getItem('lastBackupAt') || null;
+        backupReminderDismissedUntil = dbBackupDismissed || localStorage.getItem('backupReminderDismissedUntil') || null;
+
+        // Migrate Gemini API Key & Model
         let apiKeyVal = dbKey;
         if (!apiKeyVal && localKey) {
             apiKeyVal = localKey;
@@ -237,11 +462,18 @@ async function loadAllData() {
         if (apiKeyVal && document.getElementById('geminiApiKey')) {
             document.getElementById('geminiApiKey').value = apiKeyVal;
         }
+
+        geminiModel = dbModel || localStorage.getItem('geminiModel') || 'gemini-2.5-flash';
+        if (document.getElementById('geminiModelSelect')) {
+            document.getElementById('geminiModelSelect').value = geminiModel;
+        }
     } catch (e) {
         console.error("Storage load error:", e);
         expenses = [];
         budgets = {};
         categories = defaultCategories;
+        quickTemplates = [...defaultQuickTemplates];
+        recurringItems = [];
     }
 }
 
@@ -267,20 +499,22 @@ function normalizeData() {
    ========================================================= */
 function exportToJSON() {
     try {
-        if (expenses.length === 0) return alert('ไม่มีข้อมูลให้ส่งออก');
-        const backupData = { expenses, budgets, categories };
+        if (expenses.length === 0) return showToast('ไม่มีข้อมูลให้ส่งออก', 'warning');
+        const backupData = { expenses, budgets, categories, quickTemplates, recurringItems };
         const dataStr = JSON.stringify(backupData, null, 2);
         const blob = new Blob([dataStr], {type: 'application/json;charset=utf-8;'});
         const link = document.createElement("a");
         link.href = URL.createObjectURL(blob);
         link.download = `backup_money_data_${new Date().toISOString().slice(0,10)}.json`;
         link.click();
-    } catch(e) { alert('ส่งออกไม่สำเร็จ: ' + e.message); }
+        recordBackupTimestamp();
+        showToast('ส่งออกไฟล์ Backup (JSON) เรียบร้อยแล้ว');
+    } catch(e) { showToast('ส่งออกไม่สำเร็จ: ' + e.message, 'error'); }
 }
 
 function exportToExcel() {
     try {
-        if (expenses.length === 0) return alert('ไม่มีข้อมูลให้ส่งออก');
+        if (expenses.length === 0) return showToast('ไม่มีข้อมูลให้ส่งออก', 'warning');
         let csv = "\uFEFFลำดับ,ประเภท,วันที่,หมวดหมู่,รายการ,จำนวนเงิน\n";
         expenses.forEach((i, idx) => {
             const cleanName = `"${(i.name||'').replace(/"/g, '""')}"`;
@@ -294,7 +528,9 @@ function exportToExcel() {
         link.href = URL.createObjectURL(blob); 
         link.download = "รายรับ_รายจ่าย_ทั้งหมด.csv"; 
         link.click();
-    } catch(e) { alert('ส่งออกไม่สำเร็จ: ' + e.message); }
+        recordBackupTimestamp();
+        showToast('ส่งออกไฟล์ CSV เรียบร้อยแล้ว');
+    } catch(e) { showToast('ส่งออกไม่สำเร็จ: ' + e.message, 'error'); }
 }
 
 function handleImportFile(event) {
@@ -306,7 +542,7 @@ function handleImportFile(event) {
         reader.onload = async function(e) {
             try {
                 let content = e.target.result;
-                if (!content) return alert('ไฟล์ไม่มีข้อมูล');
+                if (!content) return showToast('ไฟล์ไม่มีข้อมูล', 'warning');
 
                 content = content.replace(/^\uFEFF/, '').trim();
                 let isJsonImported = false;
@@ -326,6 +562,14 @@ function handleImportFile(event) {
                         await dbSetSetting('categories', categories);
                         localStorage.setItem('myCustomCategories', JSON.stringify(categories));
                     }
+                    if (Array.isArray(parsedData.quickTemplates)) {
+                        quickTemplates = parsedData.quickTemplates;
+                        await dbSetSetting('quickTemplates', quickTemplates);
+                    }
+                    if (Array.isArray(parsedData.recurringItems)) {
+                        recurringItems = parsedData.recurringItems;
+                        await dbSetSetting('recurringItems', recurringItems);
+                    }
 
                     if (Array.isArray(importList)) {
                         let importCount = 0;
@@ -344,9 +588,11 @@ function handleImportFile(event) {
                         updateMonthDropdowns(); 
                         updateFilterCategoryDropdown(); 
                         updateAutocompleteDatalist(); 
+                        if (typeof renderQuickTemplates === 'function') renderQuickTemplates();
+                        if (typeof renderRecurringDueBanner === 'function') renderRecurringDueBanner();
                         updateUI();
                         await updateStorageMeter();
-                        alert(`นำเข้าข้อมูลสำเร็จ! (เพิ่มข้อมูลใหม่ ${importCount} รายการ)`);
+                        showToast(`นำเข้าข้อมูลสำเร็จ! (เพิ่มใหม่ ${importCount} รายการ)`);
                         isJsonImported = true;
                     }
                 } catch (err) {
@@ -389,32 +635,38 @@ function handleImportFile(event) {
                                 importCount++;
                             }
                         }
-                        if (importCount > 0 && confirm(`นำเข้าข้อมูลจาก CSV สำเร็จ! เพิ่มข้อมูลใหม่ ${importCount} รายการ?`)) {
-                            for (const item of newExpenses) {
-                                expenses.push(item);
-                                await dbPutExpense(item);
+                        if (importCount > 0) {
+                            const ok = await showConfirm(`พบข้อมูลใหม่จาก CSV จำนวน ${importCount} รายการ ต้องการนำเข้าเลยหรือไม่?`, {
+                                title: 'นำเข้าข้อมูล CSV',
+                                confirmText: 'นำเข้าข้อมูล'
+                            });
+                            if (ok) {
+                                for (const item of newExpenses) {
+                                    expenses.push(item);
+                                    await dbPutExpense(item);
+                                }
+                                normalizeData(); 
+                                updateMonthDropdowns(); 
+                                updateFilterCategoryDropdown(); 
+                                updateAutocompleteDatalist(); 
+                                updateUI(); 
+                                await updateStorageMeter();
+                                showToast(`นำเข้า CSV สำเร็จ! (+${importCount} รายการ)`);
                             }
-                            normalizeData(); 
-                            updateMonthDropdowns(); 
-                            updateFilterCategoryDropdown(); 
-                            updateAutocompleteDatalist(); 
-                            updateUI(); 
-                            await updateStorageMeter();
-                            alert('นำเข้าสำเร็จ!');
-                        } else if (importCount === 0) {
-                            alert('ไม่พบข้อมูลใหม่สำหรับนำเข้า (ข้อมูลอาจมีอยู่ในระบบแล้ว)');
+                        } else {
+                            showToast('ไม่พบข้อมูลใหม่สำหรับนำเข้า (อาจมีอยู่ในระบบแล้ว)', 'info');
                         }
                     } else {
-                        alert('ไฟล์ไม่ถูกต้องหรือไม่รองรับรูปแบบนี้ (กรุณาใช้ไฟล์ .json หรือ .csv)');
+                        showToast('ไฟล์ไม่ถูกต้องหรือไม่รองรับ (กรุณาใช้ไฟล์ .json หรือ .csv)', 'error');
                     }
                 }
             } catch(e) {
-                alert('นำเข้าไฟล์ไม่สำเร็จ: ' + e.message);
+                showToast('นำเข้าไฟล์ไม่สำเร็จ: ' + e.message, 'error');
             }
             event.target.value = ''; 
         };
         reader.readAsText(file, 'UTF-8');
     } catch(e) {
-        alert('เกิดข้อผิดพลาดในการเปิดไฟล์: ' + e.message);
+        showToast('เกิดข้อผิดพลาดในการเปิดไฟล์: ' + e.message, 'error');
     }
 }

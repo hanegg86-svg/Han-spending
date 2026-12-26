@@ -188,11 +188,15 @@ function renderCalendar() {
             `;
             
             const tooltipMessage = dayItems.length > 0 
-                ? `📋 รายการวันที่ ${day}/${month}/${year+543} :\n\n` + dayItems.join('\n') 
-                : `📋 รายการวันที่ ${day}/${month}/${year+543} :\n\nไม่มีรายการ`;
+                ? dayItems.join('\n') 
+                : 'ไม่มีรายการในวันนี้';
                 
             cell.addEventListener('click', () => {
-                alert(tooltipMessage);
+                showConfirm(tooltipMessage, {
+                    title: `📋 รายการวันที่ ${day}/${month}/${year+543}`,
+                    infoOnly: true,
+                    confirmText: 'ปิด'
+                });
             });
 
             grid.appendChild(cell);
@@ -461,3 +465,163 @@ function renderDashboard() {
         console.error("Dashboard render error:", e);
     }
 }
+
+/* =========================================================
+   AI Spending Insights (สรุปพฤติกรรมการใช้จ่ายด้วย Gemini)
+   ========================================================= */
+function formatAIInsightHTML(text) {
+    const escaped = escapeHTML(text);
+    const lines = escaped.split('\n').map(l => l.trim()).filter(Boolean);
+    let html = '';
+    let inList = false;
+
+    lines.forEach(line => {
+        const formatted = line.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+        if (/^[-•*]\s+/.test(line) || /^\d+\.\s+/.test(line)) {
+            if (!inList) { html += '<ul>'; inList = true; }
+            html += `<li>${formatted.replace(/^([-•*]|\d+\.)\s+/, '')}</li>`;
+        } else {
+            if (inList) { html += '</ul>'; inList = false; }
+            html += `<p style="margin: 0 0 6px 0;">${formatted}</p>`;
+        }
+    });
+    if (inList) html += '</ul>';
+    return html || '<p style="margin:0;">ไม่สามารถสรุปผลได้</p>';
+}
+
+async function analyzeSpendingWithAI() {
+    const resultEl = document.getElementById('aiInsightResult');
+    const btnEl = document.getElementById('btnAiInsight');
+    if (!resultEl) return;
+
+    try {
+        const apiKey = await getSavedGeminiKey();
+        if (!apiKey) {
+            showToast('กรุณาระบุ Gemini API Key ในหน้าตั้งค่าก่อนใช้งานครับ', 'warning');
+            return;
+        }
+
+        const isYear = dashboardViewMode === 'year';
+        const periodKey = isYear
+            ? document.getElementById('yearSelector')?.value
+            : document.getElementById('monthSelector')?.value;
+
+        if (!periodKey) {
+            return showToast('ยังไม่มีข้อมูลช่วงเวลาสำหรับวิเคราะห์', 'warning');
+        }
+
+        const periodItems = expenses.filter(item => {
+            const mStr = getItemMonthStr(item);
+            if (!mStr) return false;
+            return isYear ? mStr.startsWith(periodKey) : mStr === periodKey;
+        });
+
+        if (periodItems.length === 0) {
+            return showToast(`ไม่มีรายการในช่วง ${periodKey} ให้วิเคราะห์`, 'info');
+        }
+
+        let totalIncome = 0;
+        let totalExpense = 0;
+        const catTotals = {};
+
+        periodItems.forEach(i => {
+            const amt = Number(i.amount) || 0;
+            if (i.type === 'income') totalIncome += amt;
+            else {
+                totalExpense += amt;
+                const cat = i.category || '📦 อื่นๆ';
+                catTotals[cat] = (catTotals[cat] || 0) + amt;
+            }
+        });
+
+        const sortedCats = Object.entries(catTotals)
+            .sort((a, b) => b[1] - a[1])
+            .map(([cat, amt]) => {
+                const pct = totalExpense > 0 ? ((amt / totalExpense) * 100).toFixed(1) : '0.0';
+                return `- ${cat}: ${amt.toLocaleString('th-TH')} บาท (${pct}%)`;
+            }).join('\n');
+
+        const topItems = periodItems
+            .filter(i => i.type !== 'income')
+            .sort((a, b) => (b.amount || 0) - (a.amount || 0))
+            .slice(0, 5)
+            .map(i => `- ${i.name} (${i.category}): ${Number(i.amount).toLocaleString('th-TH')} บาท`)
+            .join('\n');
+
+        // Previous period comparison (for month mode)
+        let prevSummary = 'ไม่มีข้อมูลเดือนก่อนหน้า';
+        if (!isYear && /^\d{4}-\d{2}$/.test(periodKey)) {
+            const [y, m] = periodKey.split('-').map(Number);
+            const prevDate = new Date(y, m - 2, 1);
+            const prevKey = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`;
+            const prevItems = expenses.filter(item => getItemMonthStr(item) === prevKey);
+            if (prevItems.length > 0) {
+                let prevExp = 0;
+                const prevCats = {};
+                prevItems.forEach(i => {
+                    if (i.type !== 'income') {
+                        const amt = Number(i.amount) || 0;
+                        prevExp += amt;
+                        prevCats[i.category || '📦 อื่นๆ'] = (prevCats[i.category || '📦 อื่นๆ'] || 0) + amt;
+                    }
+                });
+                const diff = totalExpense - prevExp;
+                const diffPct = prevExp > 0 ? ((diff / prevExp) * 100).toFixed(1) : 'N/A';
+                const prevCatStr = Object.entries(prevCats)
+                    .sort((a, b) => b[1] - a[1])
+                    .slice(0, 5)
+                    .map(([c, v]) => `${c}: ${v.toLocaleString('th-TH')} บาท`)
+                    .join(', ');
+                prevSummary = `เดือนก่อน (${prevKey}) รายจ่ายรวม ${prevExp.toLocaleString('th-TH')} บาท (เปลี่ยนแปลง ${diff >= 0 ? '+' : ''}${diff.toLocaleString('th-TH')} บาท / ${diffPct}%)\nหมวดหลักเดือนก่อน: ${prevCatStr}`;
+            }
+        }
+
+        const budgetInfo = (!isYear && budgets[periodKey])
+            ? `งบประมาณที่ตั้งไว้: ${Number(budgets[periodKey]).toLocaleString('th-TH')} บาท (ใช้ไป ${((totalExpense / budgets[periodKey]) * 100).toFixed(1)}%)`
+            : 'ไม่ได้ตั้งงบประมาณ';
+
+        if (btnEl) {
+            btnEl.disabled = true;
+            btnEl.textContent = '⏳ กำลังวิเคราะห์...';
+        }
+        resultEl.style.color = 'var(--text-main)';
+        resultEl.innerHTML = '🤖 Gemini กำลังวิเคราะห์พฤติกรรมการใช้จ่ายของคุณ...';
+
+        const promptText = `คุณคือที่ปรึกษาการเงินส่วนบุคคลที่เป็นมิตรและกระชับ
+ช่วยวิเคราะห์ข้อมูลรายรับ-รายจ่ายช่วง ${isYear ? 'ปี ' : 'เดือน '}${periodKey} ต่อไปนี้เป็นภาษาไทย:
+
+- รายรับรวม: ${totalIncome.toLocaleString('th-TH')} บาท
+- รายจ่ายรวม: ${totalExpense.toLocaleString('th-TH')} บาท
+- คงเหลือสุทธิ: ${(totalIncome - totalExpense).toLocaleString('th-TH')} บาท
+- ${budgetInfo}
+- จำนวนรายการทั้งหมด: ${periodItems.length} รายการ
+
+สัดส่วนรายจ่ายแยกหมวดหมู่:
+${sortedCats || '- ไม่มีรายจ่าย'}
+
+5 รายการรายจ่ายสูงสุด:
+${topItems || '- ไม่มีรายจ่าย'}
+
+เทียบช่วงก่อนหน้า:
+${prevSummary}
+
+กรุณาสรุปเป็นข้อๆ สั้น กระชับ อ่านง่ายบนมือถือ (ไม่เกิน 4-5 ข้อ):
+1. ภาพรวมสุขภาพการเงินและอัตราการออม (รวมถึงการเทียบกับเดือนก่อนถ้ามีข้อมูล)
+2. หมวดหมู่ที่ใช้จ่ายโดดเด่นหรือควรระวัง
+3. คำแนะนำที่ทำได้จริง 1-2 ข้อเพื่อช่วยประหยัดในเดือนถัดไป`;
+
+        const aiText = await callGeminiAPI([{ text: promptText }], { temperature: 0.4 });
+        resultEl.innerHTML = formatAIInsightHTML(aiText);
+        showToast('AI วิเคราะห์ข้อมูลเสร็จเรียบร้อย!');
+    } catch (error) {
+        console.error('AI Insight Error:', error);
+        resultEl.innerHTML = `<span style="color:#b91c1c;">❌ ไม่สามารถวิเคราะห์ได้: ${escapeHTML(error.message)}</span>`;
+        showToast('วิเคราะห์ด้วย AI ไม่สำเร็จ: ' + error.message, 'error');
+    } finally {
+        if (btnEl) {
+            btnEl.disabled = false;
+            btnEl.textContent = '✨ วิเคราะห์ด้วย AI';
+        }
+    }
+}
+
