@@ -475,18 +475,29 @@ function formatAIInsightHTML(text) {
     let html = '';
     let inList = false;
 
+    const formatInline = (str) => str.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+
     lines.forEach(line => {
-        const formatted = line.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-        if (/^[-•*]\s+/.test(line) || /^\d+\.\s+/.test(line)) {
-            if (!inList) { html += '<ul>'; inList = true; }
-            html += `<li>${formatted.replace(/^([-•*]|\d+\.)\s+/, '')}</li>`;
+        const isBullet = /^[-•*]\s+/.test(line) || /^\d+\.\s+/.test(line);
+        if (isBullet) {
+            if (!inList) { html += '<div class="ai-insight-list">'; inList = true; }
+            const cleanLine = line.replace(/^([-•*]|\d+\.)\s+/, '').trim();
+            // แยกหัวข้อตัวหนาด้านหน้า เช่น "**ภาพรวมการเงิน:** เนื้อหา..."
+            const headingMatch = cleanLine.match(/^\*\*(.+?)\*\*\s*[:：]?\s*(.*)$/);
+            if (headingMatch && headingMatch[2]) {
+                const title = headingMatch[1].replace(/[:：]\s*$/, '');
+                const body = formatInline(headingMatch[2]);
+                html += `<div class="ai-insight-item"><span class="ai-insight-item-title">${title}</span><span class="ai-insight-item-text">${body}</span></div>`;
+            } else {
+                html += `<div class="ai-insight-item"><span class="ai-insight-item-text">${formatInline(cleanLine)}</span></div>`;
+            }
         } else {
-            if (inList) { html += '</ul>'; inList = false; }
-            html += `<p style="margin: 0 0 6px 0;">${formatted}</p>`;
+            if (inList) { html += '</div>'; inList = false; }
+            html += `<p class="ai-insight-intro">${formatInline(line)}</p>`;
         }
     });
-    if (inList) html += '</ul>';
-    return html || '<p style="margin:0;">ไม่สามารถสรุปผลได้</p>';
+    if (inList) html += '</div>';
+    return html || '<p class="ai-insight-intro">ไม่สามารถสรุปผลได้</p>';
 }
 
 async function analyzeSpendingWithAI() {

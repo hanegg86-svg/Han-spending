@@ -3,7 +3,7 @@
    Network-First สำหรับไฟล์แอป + Cache-First สำหรับไอคอนและ CDN
    ========================================================= */
 
-const CACHE_NAME = 'han-spending-v16';
+const CACHE_NAME = 'han-spending-v17';
 const APP_SHELL = [
     './',
     './index.html',
