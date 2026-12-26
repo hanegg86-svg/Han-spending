@@ -64,30 +64,21 @@ async function callGeminiAPI(parts, generationConfig = { temperature: 0.2 }) {
         throw new Error('NO_API_KEY');
     }
 
-    const modelsToTry = [geminiModel || 'gemini-2.5-flash'];
-    if (!modelsToTry.includes('gemini-2.5-flash')) {
-        modelsToTry.push('gemini-2.5-flash');
-    }
+    const model = geminiModel || 'gemini-3.5-flash-lite';
+    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            contents: [{ parts }],
+            generationConfig
+        })
+    });
 
-    let lastError = null;
-    for (const model of modelsToTry) {
-        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                contents: [{ parts }],
-                generationConfig
-            })
-        });
-
-        const data = await response.json();
-        if (response.ok && data.candidates && data.candidates[0]?.content?.parts?.[0]?.text) {
-            return data.candidates[0].content.parts[0].text.trim();
-        }
-        lastError = new Error(data.error?.message || `HTTP ${response.status}`);
-        if (response.status !== 404) break;
+    const data = await response.json();
+    if (response.ok && data.candidates && data.candidates[0]?.content?.parts?.[0]?.text) {
+        return data.candidates[0].content.parts[0].text.trim();
     }
-    throw lastError || new Error('ไม่ได้รับคำตอบจาก Gemini API');
+    throw new Error(data.error?.message || `HTTP ${response.status}`);
 }
 
 async function autoClassifyWithAI(isManual = false) {

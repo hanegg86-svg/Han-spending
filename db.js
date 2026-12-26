@@ -26,7 +26,7 @@ const defaultQuickTemplates = [
 ];
 let quickTemplates = [];
 let recurringItems = [];
-let geminiModel = 'gemini-2.5-flash';
+let geminiModel = 'gemini-3.5-flash-lite';
 let lastBackupAt = null;
 let backupReminderDismissedUntil = null;
 const BACKUP_REMINDER_DAYS = 14;
@@ -463,7 +463,7 @@ async function loadAllData() {
             document.getElementById('geminiApiKey').value = apiKeyVal;
         }
 
-        geminiModel = dbModel || localStorage.getItem('geminiModel') || 'gemini-2.5-flash';
+        geminiModel = dbModel || localStorage.getItem('geminiModel') || 'gemini-3.5-flash-lite';
         if (document.getElementById('geminiModelSelect')) {
             document.getElementById('geminiModelSelect').value = geminiModel;
         }
