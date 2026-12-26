@@ -869,4 +869,9 @@ li:active { transform: scale(0.99); }
     color: #dbeafe;
 }
 
+.masked-secret-input {
+    -webkit-text-security: disc;
+}
+
+
 

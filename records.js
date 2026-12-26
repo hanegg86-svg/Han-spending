@@ -39,6 +39,14 @@ async function saveGeminiKey() {
     } catch(e) { showToast('ไม่สามารถบันทึกได้: ' + e.message, 'error'); }
 }
 
+function toggleApiKeyVisibility() {
+    const input = document.getElementById('geminiApiKey');
+    const btn = document.getElementById('btnToggleApiKey');
+    if (!input) return;
+    const isMasked = input.classList.toggle('masked-secret-input');
+    if (btn) btn.textContent = isMasked ? '👁️' : '🙈';
+}
+
 async function saveGeminiModel() {
     try {
         const sel = document.getElementById('geminiModelSelect');
