@@ -64,12 +64,13 @@
                 <div class="slip-scan-row">
                     <div>
                         <div style="font-size: 13px; font-weight: 700; color: #312e81;">📷 สแกนสลิป / ใบเสร็จ (AI)</div>
-                        <div class="slip-scan-hint">อัปโหลดรูปสลิป ให้ AI ดึงยอด วันที่ และหมวดให้อัตโนมัติ</div>
+                        <div class="slip-scan-hint">เลือกได้ 1 หรือหลายรูปพร้อมกัน ให้ AI ดึงข้อมูลอัตโนมัติ</div>
                     </div>
                     <label for="slipFileInput" class="slip-scan-btn" id="btnSlipScan">✨ เลือกรูป</label>
-                    <input type="file" id="slipFileInput" accept="image/*" style="display: none;" onchange="handleSlipScan(event)">
+                    <input type="file" id="slipFileInput" accept="image/*" multiple style="display: none;" onchange="handleSlipScan(event)">
                 </div>
                 <div id="slipScanStatus" class="slip-scan-status"></div>
+                <div id="slipBatchReview" class="slip-batch-review"></div>
             </div>
             <div class="input-group">
                 <label>ประเภทรายการ:</label>

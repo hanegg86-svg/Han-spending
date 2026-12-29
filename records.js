@@ -163,33 +163,31 @@ function compressImageToBase64(file, maxDim = 1024, quality = 0.82) {
     });
 }
 
-async function handleSlipScan(event) {
-    const file = event.target.files?.[0];
-    if (!file) return;
+let pendingSlipBatch = [];
 
-    const statusEl = document.getElementById('slipScanStatus');
-    const btnEl = document.getElementById('btnSlipScan');
+function getLocalNowRawDate() {
+    const now = new Date();
+    const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000);
+    return local.toISOString().slice(0, 16);
+}
 
-    try {
-        const apiKey = await getSavedGeminiKey();
-        if (!apiKey) {
-            showToast('กรุณาระบุ Gemini API Key ในหน้าตั้งค่าก่อนสแกนสลิปครับ', 'warning');
-            return;
-        }
+function isPotentialDuplicateExpense(name, amount, rawDate) {
+    if (!amount) return false;
+    const dayPrefix = (rawDate || '').slice(0, 10);
+    const normName = (name || '').trim().toLowerCase();
+    return expenses.some(exp => {
+        if (Math.abs(Number(exp.amount) - Number(amount)) > 0.01) return false;
+        if (rawDate && exp.rawDate && exp.rawDate.slice(0, 16) === rawDate.slice(0, 16)) return true;
+        if (dayPrefix && exp.rawDate && exp.rawDate.slice(0, 10) === dayPrefix && (exp.name || '').trim().toLowerCase() === normName) return true;
+        return false;
+    });
+}
 
-        if (btnEl) btnEl.textContent = '⏳ กำลังอ่าน...';
-        const { dataUrl, base64, mimeType } = await compressImageToBase64(file);
+async function scanSingleSlipImage(file) {
+    const { dataUrl, base64, mimeType } = await compressImageToBase64(file);
+    const currentYear = new Date().getFullYear();
 
-        if (statusEl) {
-            statusEl.classList.add('show');
-            statusEl.innerHTML = `<img src="${dataUrl}" class="slip-preview-thumb" alt="slip"><span>🤖 Gemini กำลังอ่านข้อมูลจากสลิป...</span>`;
-        }
-
-        const todayLocal = new Date();
-        const pad = n => String(n).padStart(2, '0');
-        const currentYear = todayLocal.getFullYear();
-
-        const promptText = `คุณคือระบบอ่านสลิปโอนเงินและใบเสร็จของไทย
+    const promptText = `คุณคือระบบอ่านสลิปโอนเงินและใบเสร็จของไทย
 จงดึงข้อมูลจากรูปภาพนี้แล้วตอบกลับเป็น JSON ล้วนเท่านั้น (ห้ามใส่ markdown หรือข้อความอื่น) ตามโครงสร้างนี้:
 {
   "type": "expense" หรือ "income",
@@ -202,39 +200,128 @@ async function handleSlipScan(event) {
 หมวดหมู่รายจ่ายที่อนุญาต: [${(categories.expense || []).join(', ')}]
 หมวดหมู่รายรับที่อนุญาต: [${(categories.income || []).join(', ')}]`;
 
-        const rawText = await callGeminiAPI([
-            { text: promptText },
-            { inline_data: { mime_type: mimeType, data: base64 } }
-        ], { temperature: 0.1 });
+    const rawText = await callGeminiAPI([
+        { text: promptText },
+        { inline_data: { mime_type: mimeType, data: base64 } }
+    ], { temperature: 0.1 });
 
-        const cleaned = rawText.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```$/i, '').trim();
-        const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
-        if (!jsonMatch) throw new Error('ไม่สามารถแปลงผลลัพธ์จาก AI เป็นข้อมูลรายการได้');
+    const cleaned = rawText.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```$/i, '').trim();
+    const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) throw new Error('ไม่สามารถแปลงผลลัพธ์จาก AI เป็นข้อมูลรายการได้');
 
-        const parsed = JSON.parse(jsonMatch[0]);
-        const detectedType = parsed.type === 'income' ? 'income' : 'expense';
-        setRecordType(detectedType);
+    const parsed = JSON.parse(jsonMatch[0]);
+    const detectedType = parsed.type === 'income' ? 'income' : 'expense';
+    const allowed = categories[detectedType] || [];
+    let matchedCategory = allowed[0] || '📦 อื่นๆ';
+    if (parsed.category) {
+        const exact = allowed.find(c => c.trim() === String(parsed.category).trim())
+            || allowed.find(c => c.includes(String(parsed.category).trim()));
+        if (exact) matchedCategory = exact;
+    }
 
-        if (parsed.name) {
-            document.getElementById('expenseName').value = String(parsed.name).trim();
+    const amount = parsed.amount !== undefined && !isNaN(parseFloat(parsed.amount)) ? parseFloat(parsed.amount) : 0;
+    const rawDate = (parsed.date && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(parsed.date))
+        ? parsed.date.slice(0, 16)
+        : getLocalNowRawDate();
+    const name = parsed.name ? String(parsed.name).trim() : (file.name || 'รายการจากสลิป');
+    const isDuplicate = isPotentialDuplicateExpense(name, amount, rawDate);
+
+    return {
+        id: 'slip-' + generateUUID(),
+        fileName: file.name || 'slip.jpg',
+        dataUrl,
+        type: detectedType,
+        name,
+        amount,
+        rawDate,
+        category: matchedCategory,
+        selected: amount > 0 && !isDuplicate,
+        isDuplicate,
+        error: amount > 0 ? null : 'ไม่พบยอดเงินในรูปภาพ'
+    };
+}
+
+async function handleSlipScan(event) {
+    const files = Array.from(event.target.files || []);
+    if (files.length === 0) return;
+
+    const statusEl = document.getElementById('slipScanStatus');
+    const btnEl = document.getElementById('btnSlipScan');
+
+    try {
+        const apiKey = await getSavedGeminiKey();
+        if (!apiKey) {
+            showToast('กรุณาระบุ Gemini API Key ในหน้าตั้งค่าก่อนสแกนสลิปครับ', 'warning');
+            return;
         }
-        if (parsed.amount !== undefined && !isNaN(parseFloat(parsed.amount))) {
-            document.getElementById('expenseAmount').value = parseFloat(parsed.amount);
+
+        // โหมด 1 รูป: กรอกลงฟอร์มทันทีเหมือนเดิม
+        if (files.length === 1) {
+            pendingSlipBatch = [];
+            renderSlipBatchReview();
+
+            if (btnEl) btnEl.textContent = '⏳ กำลังอ่าน...';
+            if (statusEl) {
+                statusEl.classList.add('show');
+                statusEl.innerHTML = '<span>🤖 Gemini กำลังอ่านข้อมูลจากสลิป...</span>';
+            }
+
+            const result = await scanSingleSlipImage(files[0]);
+            setRecordType(result.type);
+            if (result.name) document.getElementById('expenseName').value = result.name;
+            if (result.amount > 0) document.getElementById('expenseAmount').value = result.amount;
+            if (result.rawDate) document.getElementById('expenseDate').value = result.rawDate;
+            if (result.category) document.getElementById('expenseCategory').value = result.category;
+
+            if (statusEl) {
+                const dupNote = result.isDuplicate ? ' <span class="slip-dup-badge">⚠️ อาจซ้ำกับของเดิม</span>' : '';
+                statusEl.innerHTML = `<img src="${result.dataUrl}" class="slip-preview-thumb" alt="slip"><span>✅ อ่านสลิปสำเร็จ! ตรวจสอบข้อมูลด้านล่างแล้วกดบันทึกได้เลย${dupNote}</span>`;
+            }
+            showToast('สแกนสลิปสำเร็จ! ตรวจสอบข้อมูลแล้วกดบันทึกได้เลย');
+            return;
         }
-        if (parsed.date && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(parsed.date)) {
-            document.getElementById('expenseDate').value = parsed.date.slice(0, 16);
-        }
-        if (parsed.category) {
-            const allowed = categories[detectedType] || [];
-            const matched = allowed.find(c => c.trim() === String(parsed.category).trim())
-                || allowed.find(c => c.includes(String(parsed.category).trim()));
-            if (matched) document.getElementById('expenseCategory').value = matched;
+
+        // โหมดหลายรูป: สแกนทีละรูปและแสดง Batch Review
+        pendingSlipBatch = [];
+        renderSlipBatchReview();
+
+        let successCount = 0;
+        for (let i = 0; i < files.length; i++) {
+            const f = files[i];
+            if (btnEl) btnEl.textContent = `⏳ ${i + 1}/${files.length}`;
+            if (statusEl) {
+                statusEl.classList.add('show');
+                statusEl.innerHTML = `<span>🤖 กำลังสแกนสลิปที่ <strong>${i + 1} / ${files.length}</strong> (${escapeHTML(f.name)})...</span>`;
+            }
+
+            try {
+                const item = await scanSingleSlipImage(f);
+                pendingSlipBatch.push(item);
+                if (!item.error) successCount++;
+            } catch (err) {
+                console.error('Batch slip error:', f.name, err);
+                pendingSlipBatch.push({
+                    id: 'slip-' + generateUUID(),
+                    fileName: f.name || `รูปที่ ${i + 1}`,
+                    dataUrl: '',
+                    type: 'expense',
+                    name: f.name || `รูปที่ ${i + 1}`,
+                    amount: 0,
+                    rawDate: getLocalNowRawDate(),
+                    category: '',
+                    selected: false,
+                    isDuplicate: false,
+                    error: err.message || 'อ่านรูปไม่สำเร็จ'
+                });
+            }
+            renderSlipBatchReview();
         }
 
         if (statusEl) {
-            statusEl.innerHTML = `<img src="${dataUrl}" class="slip-preview-thumb" alt="slip"><span>✅ อ่านสลิปสำเร็จ! ตรวจสอบข้อมูลด้านล่างแล้วกดบันทึกได้เลย</span>`;
+            statusEl.classList.add('show');
+            statusEl.innerHTML = `<span>✅ สแกนครบ ${files.length} รูป (สำเร็จ ${successCount} รูป) — ตรวจสอบรายการด้านล่างแล้วกดบันทึกทั้งหมดได้เลย</span>`;
         }
-        showToast('สแกนสลิปสำเร็จ! ตรวจสอบข้อมูลแล้วกดบันทึกได้เลย');
+        showToast(`สแกนสำเร็จ ${successCount}/${files.length} รูป!`);
     } catch (error) {
         console.error('Slip Scan Error:', error);
         if (statusEl) {
@@ -246,6 +333,159 @@ async function handleSlipScan(event) {
         if (btnEl) btnEl.textContent = '✨ เลือกรูป';
         event.target.value = '';
     }
+}
+
+function renderSlipBatchReview() {
+    const container = document.getElementById('slipBatchReview');
+    if (!container) return;
+
+    if (!pendingSlipBatch || pendingSlipBatch.length === 0) {
+        container.innerHTML = '';
+        return;
+    }
+
+    const selectedCount = pendingSlipBatch.filter(i => i.selected && !i.error && i.amount > 0).length;
+    const listHtml = pendingSlipBatch.map(item => {
+        if (item.error) {
+            return `
+            <div class="slip-batch-item is-error">
+                <div class="slip-batch-meta">
+                    <div class="slip-batch-title">❌ ${escapeHTML(item.fileName)}</div>
+                    <div class="slip-batch-sub" style="color:#b91c1c;">${escapeHTML(item.error)}</div>
+                </div>
+                <button type="button" class="slip-batch-icon-btn" title="ลบออก" onclick="removeSlipBatchItem('${escapeHTML(item.id)}')">✕</button>
+            </div>`;
+        }
+
+        const isInc = item.type === 'income';
+        const allowedCats = categories[item.type] || [];
+        const catOptions = allowedCats.map(cat =>
+            `<option value="${escapeHTML(cat)}" ${cat === item.category ? 'selected' : ''}>${escapeHTML(cat)}</option>`
+        ).join('');
+        const displayDate = item.rawDate ? new Date(item.rawDate).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' }) : '';
+
+        return `
+        <div class="slip-batch-item">
+            <input type="checkbox" class="slip-batch-check" ${item.selected ? 'checked' : ''} onchange="toggleSlipBatchItem('${escapeHTML(item.id)}')">
+            ${item.dataUrl ? `<img src="${item.dataUrl}" class="slip-preview-thumb" alt="slip">` : ''}
+            <div class="slip-batch-meta">
+                <div class="slip-batch-title">
+                    <span>${escapeHTML(item.name)}</span>
+                    ${item.isDuplicate ? '<span class="slip-dup-badge">⚠️ อาจซ้ำ</span>' : ''}
+                </div>
+                <div class="slip-batch-sub">
+                    <strong style="color:${isInc ? 'var(--income-color)' : 'var(--expense-color)'};">${isInc ? '+' : '-'}${Number(item.amount).toLocaleString('th-TH', { minimumFractionDigits: 2 })} บ.</strong>
+                    • ${escapeHTML(displayDate)}
+                </div>
+                <select class="slip-batch-cat-select" onchange="updateSlipBatchCategory('${escapeHTML(item.id)}', this.value)">${catOptions}</select>
+            </div>
+            <div class="slip-batch-item-actions">
+                <button type="button" class="slip-batch-icon-btn" title="ดึงไปแก้ในฟอร์ม" onclick="loadSlipBatchItemToForm('${escapeHTML(item.id)}')">✏️</button>
+                <button type="button" class="slip-batch-icon-btn" title="ลบออก" onclick="removeSlipBatchItem('${escapeHTML(item.id)}')">✕</button>
+            </div>
+        </div>`;
+    }).join('');
+
+    container.innerHTML = `
+        <div class="slip-batch-header">
+            <span>📋 ผลสแกนหลายสลิป (เลือก ${selectedCount}/${pendingSlipBatch.length} รายการ)</span>
+            <button type="button" class="slip-batch-clear-btn" onclick="clearSlipBatch()">ล้างทั้งหมด</button>
+        </div>
+        <div class="slip-batch-list">${listHtml}</div>
+        <button type="button" class="btn btn-success" style="padding: 10px; font-size: 13px;" ${selectedCount === 0 ? 'disabled' : ''} onclick="saveSelectedSlipBatch()">
+            💾 บันทึกที่เลือกทั้งหมด (${selectedCount} รายการ)
+        </button>`;
+}
+
+function toggleSlipBatchItem(id) {
+    const item = pendingSlipBatch.find(i => i.id === id);
+    if (!item || item.error) return;
+    item.selected = !item.selected;
+    renderSlipBatchReview();
+}
+
+function updateSlipBatchCategory(id, newCat) {
+    const item = pendingSlipBatch.find(i => i.id === id);
+    if (item) item.category = newCat;
+}
+
+function removeSlipBatchItem(id) {
+    pendingSlipBatch = pendingSlipBatch.filter(i => i.id !== id);
+    renderSlipBatchReview();
+}
+
+function clearSlipBatch() {
+    pendingSlipBatch = [];
+    renderSlipBatchReview();
+    const statusEl = document.getElementById('slipScanStatus');
+    if (statusEl) {
+        statusEl.classList.remove('show');
+        statusEl.innerHTML = '';
+    }
+}
+
+function loadSlipBatchItemToForm(id) {
+    const item = pendingSlipBatch.find(i => i.id === id);
+    if (!item) return;
+    setRecordType(item.type);
+    document.getElementById('expenseName').value = item.name;
+    document.getElementById('expenseAmount').value = item.amount;
+    if (item.rawDate) document.getElementById('expenseDate').value = item.rawDate;
+    if (item.category) document.getElementById('expenseCategory').value = item.category;
+    pendingSlipBatch = pendingSlipBatch.filter(i => i.id !== id);
+    renderSlipBatchReview();
+    showToast(`ดึง "${item.name}" ลงฟอร์มแล้ว แก้ไขแล้วกดบันทึกได้เลย`, 'info');
+}
+
+async function saveSelectedSlipBatch() {
+    const toSave = pendingSlipBatch.filter(i => i.selected && !i.error && i.amount > 0);
+    if (toSave.length === 0) return showToast('กรุณาเลือกรายการที่ต้องการบันทึกอย่างน้อย 1 รายการ', 'warning');
+
+    const createdItems = [];
+    for (const item of toSave) {
+        const rawDate = item.rawDate || getLocalNowRawDate();
+        const record = {
+            id: generateUUID(),
+            type: item.type || 'expense',
+            category: item.category || (categories[item.type || 'expense']?.[0] || '📦 อื่นๆ'),
+            name: item.name,
+            amount: Number(item.amount),
+            date: new Date(rawDate).toLocaleString('th-TH'),
+            rawDate
+        };
+        expenses.push(record);
+        await dbPutExpense(record);
+        createdItems.push(record);
+    }
+
+    const savedIds = new Set(toSave.map(i => i.id));
+    pendingSlipBatch = pendingSlipBatch.filter(i => !savedIds.has(i.id));
+    renderSlipBatchReview();
+
+    updateMonthDropdowns();
+    updateAutocompleteDatalist();
+    updateUI();
+    await updateStorageMeter();
+
+    if (pendingSlipBatch.length === 0) {
+        toggleForm(false);
+    }
+
+    showToast(`บันทึกจากสลิปทั้งหมด ${createdItems.length} รายการแล้ว!`, 'success', {
+        label: 'เลิกทำ',
+        onClick: async () => {
+            const idSet = new Set(createdItems.map(c => c.id));
+            expenses = expenses.filter(e => !idSet.has(e.id));
+            for (const c of createdItems) {
+                await dbDeleteExpense(c.id);
+            }
+            updateMonthDropdowns();
+            updateAutocompleteDatalist();
+            updateUI();
+            await updateStorageMeter();
+            showToast(`ยกเลิกการบันทึก ${createdItems.length} รายการแล้ว`, 'info');
+        }
+    });
 }
 
 function setInitialDateTime() {
@@ -261,6 +501,8 @@ function resetForm() {
     document.getElementById('expenseAmount').value = '';
     const tplCheck = document.getElementById('saveAsTemplateCheck');
     if (tplCheck) tplCheck.checked = false;
+    pendingSlipBatch = [];
+    renderSlipBatchReview();
     const statusEl = document.getElementById('slipScanStatus');
     if (statusEl) {
         statusEl.classList.remove('show');
